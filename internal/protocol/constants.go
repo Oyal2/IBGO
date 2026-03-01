@@ -1,0 +1,182 @@
+// Package protocol handles encoding and decoding of the TWS wire format.
+// This package is pure computation — no I/O, no state, fully unit-testable.
+package protocol
+
+// Supported client version range for the v100+ handshake.
+const (
+	MinClientVer = 100
+	MaxClientVer = 176 // TWS API v10.19+
+)
+
+// Outgoing message type IDs (client → TWS/Gateway).
+const (
+	MsgReqMktData                 = 1
+	MsgCancelMktData              = 2
+	MsgPlaceOrder                 = 3
+	MsgCancelOrder                = 4
+	MsgReqOpenOrders              = 5
+	MsgReqAccountData             = 6
+	MsgReqExecutions              = 7
+	MsgReqIDs                     = 8
+	MsgReqContractData            = 9
+	MsgReqMktDepth                = 10
+	MsgCancelMktDepth             = 11
+	MsgReqNewsBulletins           = 12
+	MsgCancelNewsBulletins        = 13
+	MsgSetServerLogLevel          = 14
+	MsgReqAutoOpenOrders          = 15
+	MsgReqAllOpenOrders           = 16
+	MsgReqManagedAccts            = 17
+	MsgReqFA                      = 18
+	MsgReplaceFA                  = 19
+	MsgReqHistoricalData          = 20
+	MsgExerciseOptions            = 21
+	MsgReqScannerSub              = 22
+	MsgCancelScannerSub           = 23
+	MsgReqScannerParams           = 24
+	MsgCancelHistoricalData       = 25
+	MsgReqCurrentTime             = 49
+	MsgReqRealTimeBars            = 50
+	MsgCancelRealTimeBars         = 51
+	MsgReqFundamentalData         = 52
+	MsgCancelFundamentalData      = 53
+	MsgReqCalcImpliedVolat        = 54
+	MsgReqCalcOptionPrice         = 55
+	MsgCancelCalcImpliedVolat     = 56
+	MsgCancelCalcOptionPrice      = 57
+	MsgReqGlobalCancel            = 58
+	MsgReqMarketDataType          = 59
+	MsgReqPositions               = 61
+	MsgReqAccountSummary          = 62
+	MsgCancelAccountSummary       = 63
+	MsgCancelPositions            = 64
+	MsgVerifyRequest              = 65
+	MsgVerifyMessage              = 66
+	MsgQueryDisplayGroups         = 67
+	MsgSubscribeToGroupEvents     = 68
+	MsgUpdateDisplayGroup         = 69
+	MsgUnsubscribeFromGroupEvents = 70
+	MsgStartAPI                   = 71
+	MsgVerifyAndAuthRequest       = 72
+	MsgVerifyAndAuthMessage       = 73
+	MsgReqPositionsMulti          = 74
+	MsgCancelPositionsMulti       = 75
+	MsgReqAccountUpdatesMulti     = 76
+	MsgCancelAccountUpdatesMulti  = 77
+	MsgReqSecDefOptParams         = 78
+	MsgReqSoftDollarTiers         = 79
+	MsgReqFamilyCodes             = 80
+	MsgReqMatchingSymbols         = 81
+	MsgReqMktDepthExchanges       = 82
+	MsgReqSmartComponents         = 83
+	MsgReqNewsArticle             = 84
+	MsgReqNewsProviders           = 85
+	MsgReqHistoricalNews          = 86
+	MsgReqHeadTimestamp           = 87
+	MsgReqHistogramData           = 88
+	MsgCancelHistogramData        = 89
+	MsgCancelHeadTimestamp        = 90
+	MsgReqMarketRule              = 91
+	MsgReqPnL                     = 92
+	MsgCancelPnL                  = 93
+	MsgReqPnLSingle               = 94
+	MsgCancelPnLSingle            = 95
+	MsgReqHistoricalTicks         = 96
+	MsgReqTickByTickData          = 97
+	MsgCancelTickByTickData       = 98
+	MsgReqCompletedOrders         = 99
+	MsgReqWshMetaData             = 100
+	MsgCancelWshMetaData          = 101
+	MsgReqWshEventData            = 102
+	MsgCancelWshEventData         = 103
+	MsgReqUserInfo                = 104
+)
+
+// Incoming message type IDs (TWS/Gateway → client).
+const (
+	InTickPrice               = 1
+	InTickSize                = 2
+	InOrderStatus             = 3
+	InErrMsg                  = 4
+	InOpenOrder               = 5
+	InAcctValue               = 6
+	InPortfolioValue          = 7
+	InAcctUpdateTime          = 8
+	InNextValidID             = 9
+	InContractData            = 10
+	InExecutionData           = 11
+	InMarketDepth             = 12
+	InMarketDepthL2           = 13
+	InNewsBulletins           = 14
+	InManagedAccts            = 15
+	InReceiveFA               = 16
+	InHistoricalData          = 17
+	InBondContractData        = 18
+	InScannerParameters       = 19
+	InScannerData             = 20
+	InTickOptionComputation   = 21
+	InTickGeneric             = 45
+	InTickString              = 46
+	InTickEFP                 = 47
+	InCurrentTime             = 49
+	InRealTimeBars            = 50
+	InFundamentalData         = 51
+	InContractDataEnd         = 52
+	InOpenOrderEnd            = 53
+	InAcctDownloadEnd         = 54
+	InExecDetailsEnd          = 55
+	InDeltaNeutralValidation  = 56
+	InTickSnapshotEnd         = 57
+	InMarketDataType          = 58
+	InCommissionReport        = 59
+	InPositionData            = 61
+	InPositionEnd             = 62
+	InAccountSummary          = 63
+	InAccountSummaryEnd       = 64
+	InVerifyMessageAPI        = 65
+	InVerifyCompleted         = 66
+	InDisplayGroupList        = 67
+	InDisplayGroupUpdated     = 68
+	InVerifyAndAuthMessageAPI = 69
+	InVerifyAndAuthCompleted  = 70
+	InPositionMulti           = 71
+	InPositionMultiEnd        = 72
+	InAccountUpdateMulti      = 73
+	InAccountUpdateMultiEnd   = 74
+	InSecurityDefOptParams    = 75
+	InSecurityDefOptParamsEnd = 76
+	InSoftDollarTiers         = 77
+	InFamilyCodes             = 78
+	InMatchingSymbol          = 79
+	InMktDepthExchanges       = 80
+	InTickReqParams           = 81
+	InSmartComponents         = 82
+	InNewsArticle             = 83
+	InTickNews                = 84
+	InNewsProviders           = 85
+	InHistoricalNews          = 86
+	InHistoricalNewsEnd       = 87
+	InHeadTimestamp           = 88
+	InHistogramData           = 89
+	InHistoricalDataUpdate    = 90
+	InRerouteMktDataReq       = 91
+	InRerouteMktDepthReq      = 92
+	InMarketRule              = 93
+	InPnL                     = 94
+	InPnLSingle               = 95
+	InHistoricalTicks         = 96
+	InHistoricalTicksBidAsk   = 97
+	InHistoricalTicksLast     = 98
+	InTickByTick              = 99
+	InOrderBound              = 100
+	InCompletedOrder          = 101
+	InCompletedOrdersEnd      = 102
+	InReplaceFAEnd            = 103
+	InWshMetaData             = 104
+	InWshEventData            = 105
+	InHistoricalSchedule      = 106
+	InUserInfo                = 107
+)
+
+// NUL is the field delimiter in the TWS wire protocol.
+const NUL = byte(0)

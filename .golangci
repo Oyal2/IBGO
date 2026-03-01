@@ -1,0 +1,208 @@
+# golangci-lint v2 configuration
+#
+# Run locally: make lint
+
+version: "2"
+
+# ---------------------------------------------------------------------------
+# Linters
+# ---------------------------------------------------------------------------
+
+linters:
+  default: none
+  enable:
+    # --- Core (both guides) ------------------------------------------------
+    - errcheck        # Don't ignore errors [Uber: Handle Errors]
+    - govet           # go vet checks [both guides: standard tooling]
+    - staticcheck     # SA/S/ST/QF rules — subsumes gosimple + unused
+    - ineffassign     # Detect useless assignments
+
+    # --- Error handling (both guides) --------------------------------------
+    - errorlint       # errors.Is/As instead of == / type assertion [Uber: Error Wrapping]
+    - nilerr          # Return non-nil error when err != nil check passed
+    - errname         # Sentinel errors: ErrFoo, error types: FooError [Uber: Error Naming]
+
+    # --- Style (Uber) ------------------------------------------------------
+    - nakedret        # No naked returns [Uber: explicitly banned]
+    - revive          # Configurable style rules (see settings below)
+    - unconvert       # Unnecessary type conversions [Uber: Avoid Unnecessary Conversions]
+    - unparam         # Unused function parameters
+    - misspell        # Typos in comments and strings [Google: commentary]
+    - nolintlint      # nolint directives must have a reason
+    - copyloopvar     # Don't capture loop variable by reference [Uber: range loop gotcha]
+    - usestdlibvars   # Use stdlib constants (http.StatusOK, etc.) [Uber: use standard lib]
+    - intrange        # Use integer range in for loops when possible
+
+    # --- Safety (both guides) ----------------------------------------------
+    - bodyclose       # Close HTTP response bodies [Uber: resource cleanup]
+    - noctx           # HTTP requests must use context [Google: context usage]
+    - gocritic        # Opinionated but catches real bugs
+    - gosec           # Security-oriented checks
+    - exhaustive      # Exhaustive switch on enum types [Uber: be explicit]
+    - sloglint        # Consistent slog usage [both: structured logging]
+    - predeclared     # Don't shadow Go builtins [Google: don't redefine builtins]
+
+  # --- Linter-specific settings --------------------------------------------
+  settings:
+
+    errcheck:
+      check-type-assertions: true   # [Uber: Don't Panic — check type assertions]
+      check-blank: false
+
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment  # Too noisy
+
+    staticcheck:
+      checks:
+        - all
+        - -ST1000   # Package comments not required on every package
+
+    nakedret:
+      max-func-lines: 0  # Ban ALL naked returns [Uber]
+
+    revive:
+      severity: warning
+      rules:
+        # Google: doc comments on all exported names
+        - name: exported
+          arguments:
+            - checkPrivateReceivers
+            - disableStutterCheck
+        # Google/Uber: no bare returns
+        - name: bare-return
+        # Uber: no unnecessary else after return
+        - name: superfluous-else
+          arguments:
+            - preserveScope
+        # Uber: early return, reduce nesting
+        - name: early-return
+          arguments:
+            - preserveScope
+        # Google: receiver names — short, consistent
+        - name: receiver-naming
+        # Google: no underscore in names (except tests)
+        - name: var-naming
+        # Google: context.Context should be first param
+        - name: context-as-argument
+        # Google: context.Context should not be in structs
+        - name: context-keys-type
+        # Uber: don't use dot imports
+        - name: dot-imports
+        # Uber: error return should be last
+        - name: error-return
+        # Uber: error var naming (ErrFoo)
+        - name: error-naming
+        # Google: increment/decrement over +=1
+        - name: increment-decrement
+        # Uber: use blank identifier when ignoring
+        - name: blank-imports
+        # Both: unreachable code
+        - name: unreachable-code
+        # Both: don't redefine builtins
+        - name: redefines-builtin-id
+        # Google: no empty blocks
+        - name: empty-block
+        # Uber: identical branches
+        - name: identical-branches
+        # Uber: unnecessary statements
+        - name: unnecessary-stmt
+        # Uber: struct field tags format
+        - name: struct-tag
+        # Uber: bool literal in expression
+        - name: bool-literal-in-expr
+        # Uber: waitgroup by value
+        - name: waitgroup-by-value
+        # Google: no unused params
+        - name: unused-parameter
+
+    errorlint:
+      errorf: true
+      errorf-multi: true
+      asserts: true
+      comparison: true
+
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - performance
+        - style
+      disabled-checks:
+        - hugeParam
+        - rangeValCopy
+        - ifElseChain
+        - whyNoLint
+        - unnamedResult
+        - commentedOutCode
+
+    exhaustive:
+      default-signifies-exhaustive: true
+
+    gosec:
+      excludes:
+        - G104  # Covered by errcheck
+        - G304  # File path from variable — needed for our use case
+
+    misspell:
+      locale: US
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    sloglint:
+      attr-only: false
+      kv-only: true
+
+  # --- Exclusion rules -----------------------------------------------------
+  exclusions:
+    presets:
+      - std-error-handling
+      - common-false-positives
+    rules:
+      # Test files: relax rules
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gocritic
+          - gosec
+          - unparam
+          - bodyclose
+      # Examples: relax doc and error rules
+      - path: examples/
+        linters:
+          - errcheck
+          - gosec
+          - noctx
+          - revive
+
+# ---------------------------------------------------------------------------
+# Formatters (gofmt/goimports are formatters in v2)
+# ---------------------------------------------------------------------------
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Oyal2/IBGO
+
+# ---------------------------------------------------------------------------
+# Issues
+# ---------------------------------------------------------------------------
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+# ---------------------------------------------------------------------------
+# Run
+# ---------------------------------------------------------------------------
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+  # Go version is read from go.mod automatically.
