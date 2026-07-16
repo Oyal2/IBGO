@@ -1,6 +1,12 @@
 package event
 
-import "time"
+import (
+	"time"
+
+	"github.com/Oyal2/IBGO/contract"
+	"github.com/Oyal2/IBGO/decimal"
+	"github.com/Oyal2/IBGO/order"
+)
 
 // OrderType classifies order lifecycle events.
 type OrderType int
@@ -26,6 +32,10 @@ const (
 
 	// OrderTypeOpened indicates the order was received via the openOrder callback.
 	OrderTypeOpened
+
+	// OrderTypeCompleted indicates the order was received via the
+	// completedOrder callback (ReqCompletedOrders).
+	OrderTypeCompleted
 )
 
 // String returns a human-readable representation of the OrderType.
@@ -43,6 +53,8 @@ func (t OrderType) String() string {
 		return "error"
 	case OrderTypeOpened:
 		return "opened"
+	case OrderTypeCompleted:
+		return "completed"
 	default:
 		return "unknown"
 	}
@@ -55,11 +67,18 @@ type Order struct {
 	ClientID      int
 	PermID        int
 	Status        string
-	Filled        float64
-	Remaining     float64
+	Filled        decimal.Decimal
+	Remaining     decimal.Decimal
 	AvgFillPrice  float64
 	LastFillPrice float64
 	WhyHeld       string
 	Timestamp     time.Time
 	Done          bool // True on openOrderEnd message (end of ReqOpenOrders batch).
+
+	// Contract, Order, and State carry the full order details on
+	// OrderTypeOpened events (the openOrder callback). They are nil on
+	// plain status updates, which only populate the flat fields above.
+	Contract *contract.Contract
+	Order    *order.Order
+	State    *order.OrderState
 }

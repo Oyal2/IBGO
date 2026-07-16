@@ -11,27 +11,55 @@ import (
 )
 
 const (
-	defaultHost                  = "127.0.0.1"
-	defaultPort                  = 4001 // IB Gateway live.
-	defaultPaperPort             = 4002 // IB Gateway paper.
-	defaultTWSPort               = 7496 // TWS live.
-	defaultTWSPaperPort          = 7497 // TWS paper.
-	defaultClientID              = 0
-	defaultConnectTimeout        = 10 * time.Second
-	defaultShutdownTimeout       = 5 * time.Second
-	defaultRateLimit             = 45 // msgs/sec (IB enforces 50; we leave headroom).
-	defaultTickBufSize           = 4096
-	defaultOrderBufSize          = 256
-	defaultBarBufSize            = 1024
-	defaultErrorBufSize          = 256
-	defaultPositionBufSize       = 256
-	defaultAccountBufSize        = 256
-	defaultSystemBufSize         = 64
-	defaultContractBufSize       = 256
-	defaultPortfolioBufSize      = 256
-	defaultExecutionBufSize      = 256
-	defaultCommissionBufSize     = 256
-	defaultAccountSummaryBufSize = 256
+	defaultHost                   = "127.0.0.1"
+	defaultPort                   = 4001 // IB Gateway live.
+	defaultPaperPort              = 4002 // IB Gateway paper.
+	defaultTWSPort                = 7496 // TWS live.
+	defaultTWSPaperPort           = 7497 // TWS paper.
+	defaultClientID               = 0
+	defaultConnectTimeout         = 10 * time.Second
+	defaultShutdownTimeout        = 5 * time.Second
+	defaultRateLimit              = 45 // msgs/sec (IB enforces 50; we leave headroom).
+	defaultTickBufSize            = 4096
+	defaultOrderBufSize           = 256
+	defaultBarBufSize             = 1024
+	defaultErrorBufSize           = 256
+	defaultPositionBufSize        = 256
+	defaultAccountBufSize         = 256
+	defaultSystemBufSize          = 64
+	defaultContractBufSize        = 256
+	defaultPortfolioBufSize       = 256
+	defaultExecutionBufSize       = 256
+	defaultCommissionBufSize      = 256
+	defaultAccountSummaryBufSize  = 256
+	defaultFundamentalDataBufSize = 16
+	defaultSymbolSamplesBufSize   = 16
+	defaultPnLBufSize             = 256
+	defaultDepthBufSize           = 4096
+	defaultDepthExchangesBufSize  = 4
+	defaultTickByTickBufSize      = 4096
+	defaultHistoricalTicksBufSize = 16
+	defaultOptionChainBufSize     = 64
+	defaultHeadTimestampBufSize   = 16
+	defaultHistogramBufSize       = 16
+	defaultScheduleBufSize        = 4
+	defaultScannerDataBufSize     = 256
+	defaultScannerParamsBufSize   = 2
+	defaultPositionsMultiBufSize  = 256
+	defaultAccountMultiBufSize    = 256
+	defaultNewsBulletinsBufSize   = 16
+	defaultNewsProvidersBufSize   = 2
+	defaultNewsArticlesBufSize    = 4
+	defaultHistoricalNewsBufSize  = 64
+	defaultTickNewsBufSize        = 64
+	defaultWshBufSize             = 16
+	defaultFABufSize              = 2
+	defaultSoftDollarTiersBufSize = 2
+	defaultFamilyCodesBufSize     = 2
+	defaultSmartComponentsBufSize = 2
+	defaultMarketRulesBufSize     = 4
+	defaultDisplayGroupsBufSize   = 4
+	defaultVerifyBufSize          = 4
 )
 
 // options holds all configuration for the Client. Not exported —
@@ -54,6 +82,10 @@ type options struct {
 
 	readOnlyOrders bool
 
+	// Handshake extensibility hooks (usually empty; assigned by IB).
+	connectOptions       string
+	optionalCapabilities string
+
 	logger *slog.Logger
 
 	// Injectable dependencies.
@@ -61,22 +93,67 @@ type options struct {
 	rateLimiter ratelimit.RateLimiter // nil = create default TokenBucketLimiter
 
 	// Channel buffer sizes.
-	tickBufSize           int
-	orderBufSize          int
-	barBufSize            int
-	errorBufSize          int
-	positionBufSize       int
-	accountBufSize        int
-	systemBufSize         int
-	contractBufSize       int
-	portfolioBufSize      int
-	executionBufSize      int
-	commissionBufSize     int
-	accountSummaryBufSize int
+	tickBufSize            int
+	orderBufSize           int
+	barBufSize             int
+	errorBufSize           int
+	positionBufSize        int
+	accountBufSize         int
+	systemBufSize          int
+	contractBufSize        int
+	portfolioBufSize       int
+	executionBufSize       int
+	commissionBufSize      int
+	accountSummaryBufSize  int
+	fundamentalDataBufSize int
+	symbolSamplesBufSize   int
+	pnlBufSize             int
+	depthBufSize           int
+	depthExchangesBufSize  int
+	tickByTickBufSize      int
+	historicalTicksBufSize int
+	optionChainBufSize     int
+	headTimestampBufSize   int
+	histogramBufSize       int
+	scheduleBufSize        int
+	scannerDataBufSize     int
+	scannerParamsBufSize   int
+	positionsMultiBufSize  int
+	accountMultiBufSize    int
+	newsBulletinsBufSize   int
+	newsProvidersBufSize   int
+	newsArticlesBufSize    int
+	historicalNewsBufSize  int
+	tickNewsBufSize        int
+	wshBufSize             int
+	faBufSize              int
+	softDollarTiersBufSize int
+	familyCodesBufSize     int
+	smartComponentsBufSize int
+	marketRulesBufSize     int
+	displayGroupsBufSize   int
+	verifyBufSize          int
 }
 
 // Option configures the Client. Pass options to New().
 type Option func(*options)
+
+// WithConnectOptions sets the connection options string appended to the
+// handshake version range (e.g. "+PACEAPI"). Only needed when IB has
+// assigned specific connection options to your account.
+func WithConnectOptions(connectOptions string) Option {
+	return func(o *options) {
+		o.connectOptions = connectOptions
+	}
+}
+
+// WithOptionalCapabilities sets the optional capabilities string sent in
+// the startAPI message.
+func WithOptionalCapabilities(capabilities string) Option {
+	return func(o *options) {
+		o.optionalCapabilities = capabilities
+	}
+}
 
 // WithGateway sets the IB Gateway host and port.
 // Default: 127.0.0.1:4001 (IB Gateway live).
@@ -297,29 +374,57 @@ func WithAccountSummaryBufferSize(size int) Option {
 // defaultOptions returns a fully populated options struct with safe defaults.
 func defaultOptions() options {
 	return options{
-		host:                  defaultHost,
-		port:                  defaultPort,
-		clientID:              defaultClientID,
-		connectTimeout:        defaultConnectTimeout,
-		shutdownTimeout:       defaultShutdownTimeout,
-		rateLimit:             defaultRateLimit,
-		autoReconnect:         false,
-		reconnectInitial:      1 * time.Second,
-		reconnectMax:          30 * time.Second,
-		readOnlyOrders:        false,
-		logger:                slog.Default(),
-		tickBufSize:           defaultTickBufSize,
-		orderBufSize:          defaultOrderBufSize,
-		barBufSize:            defaultBarBufSize,
-		errorBufSize:          defaultErrorBufSize,
-		positionBufSize:       defaultPositionBufSize,
-		accountBufSize:        defaultAccountBufSize,
-		systemBufSize:         defaultSystemBufSize,
-		contractBufSize:       defaultContractBufSize,
-		portfolioBufSize:      defaultPortfolioBufSize,
-		executionBufSize:      defaultExecutionBufSize,
-		commissionBufSize:     defaultCommissionBufSize,
-		accountSummaryBufSize: defaultAccountSummaryBufSize,
+		host:                   defaultHost,
+		port:                   defaultPort,
+		clientID:               defaultClientID,
+		connectTimeout:         defaultConnectTimeout,
+		shutdownTimeout:        defaultShutdownTimeout,
+		rateLimit:              defaultRateLimit,
+		autoReconnect:          false,
+		reconnectInitial:       1 * time.Second,
+		reconnectMax:           30 * time.Second,
+		readOnlyOrders:         false,
+		logger:                 slog.Default(),
+		tickBufSize:            defaultTickBufSize,
+		orderBufSize:           defaultOrderBufSize,
+		barBufSize:             defaultBarBufSize,
+		errorBufSize:           defaultErrorBufSize,
+		positionBufSize:        defaultPositionBufSize,
+		accountBufSize:         defaultAccountBufSize,
+		systemBufSize:          defaultSystemBufSize,
+		contractBufSize:        defaultContractBufSize,
+		portfolioBufSize:       defaultPortfolioBufSize,
+		executionBufSize:       defaultExecutionBufSize,
+		commissionBufSize:      defaultCommissionBufSize,
+		accountSummaryBufSize:  defaultAccountSummaryBufSize,
+		fundamentalDataBufSize: defaultFundamentalDataBufSize,
+		symbolSamplesBufSize:   defaultSymbolSamplesBufSize,
+		pnlBufSize:             defaultPnLBufSize,
+		depthBufSize:           defaultDepthBufSize,
+		depthExchangesBufSize:  defaultDepthExchangesBufSize,
+		tickByTickBufSize:      defaultTickByTickBufSize,
+		historicalTicksBufSize: defaultHistoricalTicksBufSize,
+		optionChainBufSize:     defaultOptionChainBufSize,
+		headTimestampBufSize:   defaultHeadTimestampBufSize,
+		histogramBufSize:       defaultHistogramBufSize,
+		scheduleBufSize:        defaultScheduleBufSize,
+		scannerDataBufSize:     defaultScannerDataBufSize,
+		scannerParamsBufSize:   defaultScannerParamsBufSize,
+		positionsMultiBufSize:  defaultPositionsMultiBufSize,
+		accountMultiBufSize:    defaultAccountMultiBufSize,
+		newsBulletinsBufSize:   defaultNewsBulletinsBufSize,
+		newsProvidersBufSize:   defaultNewsProvidersBufSize,
+		newsArticlesBufSize:    defaultNewsArticlesBufSize,
+		historicalNewsBufSize:  defaultHistoricalNewsBufSize,
+		tickNewsBufSize:        defaultTickNewsBufSize,
+		wshBufSize:             defaultWshBufSize,
+		faBufSize:              defaultFABufSize,
+		softDollarTiersBufSize: defaultSoftDollarTiersBufSize,
+		familyCodesBufSize:     defaultFamilyCodesBufSize,
+		smartComponentsBufSize: defaultSmartComponentsBufSize,
+		marketRulesBufSize:     defaultMarketRulesBufSize,
+		displayGroupsBufSize:   defaultDisplayGroupsBufSize,
+		verifyBufSize:          defaultVerifyBufSize,
 	}
 }
 

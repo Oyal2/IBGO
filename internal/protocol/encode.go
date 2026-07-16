@@ -58,6 +58,18 @@ func (e *FieldEncoder) OptFloat(v float64) {
 	e.Float(v)
 }
 
+// OptFloatZero appends an optional float64 field, encoding both 0 and
+// MaxFloat64 as empty. IBGO's public API uses 0 to mean "not set" for
+// optional prices and strikes; the official wire format encodes unset
+// numerics as empty fields (UNSET_DOUBLE).
+func (e *FieldEncoder) OptFloatZero(v float64) {
+	if v == 0 || v == math.MaxFloat64 {
+		e.buf.WriteByte(NUL)
+		return
+	}
+	e.Float(v)
+}
+
 // String appends a string field.
 func (e *FieldEncoder) String(v string) {
 	e.buf.WriteString(v)

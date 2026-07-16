@@ -2,8 +2,16 @@ package protocol
 
 import (
 	"encoding/binary"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"math"
+	"os"
+	"strings"
 	"testing"
+
+	"github.com/Oyal2/IBGO/contract"
+	"github.com/Oyal2/IBGO/order"
 )
 
 // decodeFrame strips the 4-byte length prefix and returns the payload.
@@ -92,51 +100,45 @@ func TestEncodeCancelMarketData(t *testing.T) {
 }
 
 func TestEncodePlaceOrder_BasicLimit(t *testing.T) {
-	msg := EncodePlaceOrder(
-		176,      // serverVersion
-		1,        // orderID
-		265598,   // conID
-		"AAPL",   // symbol
-		"STK",    // secType
-		"",       // lastTradeDate
-		0,        // strike
-		"",       // right
-		"",       // multiplier
-		"SMART",  // exchange
-		"NASDAQ", // primaryExchange
-		"USD",    // currency
-		"",       // localSymbol
-		"",       // tradingClass
-		"BUY",    // action
-		100,      // totalQuantity
-		"LMT",    // orderType
-		185.50,   // lmtPrice
-		0,        // auxPrice
-		"DAY",    // tif
-		true,     // transmit
-	)
+	con := contract.Contract{
+		ConID:           265598,
+		Symbol:          "AAPL",
+		SecType:         "STK",
+		Exchange:        "SMART",
+		PrimaryExchange: "NASDAQ",
+		Currency:        "USD",
+	}
+	ord := order.Order{
+		Action:        "BUY",
+		TotalQuantity: "100",
+		OrderType:     "LMT",
+		LmtPrice:      185.50,
+		Tif:           "DAY",
+		Transmit:      true,
+	}
+	msg := EncodePlaceOrder(176, 1, con, ord)
 
 	assertFields(t, msg,
-		MsgPlaceOrder, // msgType = 3
-		1,             // orderID
-		265598,        // conID
-		"AAPL",        // symbol
-		"STK",         // secType
-		"",            // lastTradeDate
-		0.0,           // strike
-		"",            // right
-		"",            // multiplier
-		"SMART",       // exchange
-		"NASDAQ",      // primaryExchange
-		"USD",         // currency
-		"",            // localSymbol
-		"",            // tradingClass
-		"",            // secIdType
-		"",            // secId
-		"BUY",         // action
-		100.0,         // totalQuantity
-		"LMT",         // orderType
-		185.50,        // lmtPrice
+		MsgPlaceOrder,   // msgType = 3
+		1,               // orderID
+		265598,          // conID
+		"AAPL",          // symbol
+		"STK",           // secType
+		"",              // lastTradeDate
+		math.MaxFloat64, // strike: 0 means unset, encoded as empty
+		"",              // right
+		"",              // multiplier
+		"SMART",         // exchange
+		"NASDAQ",        // primaryExchange
+		"USD",           // currency
+		"",              // localSymbol
+		"",              // tradingClass
+		"",              // secIdType
+		"",              // secId
+		"BUY",           // action
+		100.0,           // totalQuantity
+		"LMT",           // orderType
+		185.50,          // lmtPrice
 	)
 }
 
@@ -264,7 +266,9 @@ func TestEncodeMessages_AllFramed(t *testing.T) {
 	}{
 		{"ReqMarketData", EncodeReqMarketData(1, 0, "X", "STK", "", 0, "", "", "SMART", "", "USD", "", "", "", false, false)},
 		{"CancelMarketData", EncodeCancelMarketData(1)},
-		{"PlaceOrder", EncodePlaceOrder(176, 1, 0, "X", "STK", "", 0, "", "", "SMART", "", "USD", "", "", "BUY", 1, "MKT", 0, 0, "DAY", false)},
+		{"PlaceOrder", EncodePlaceOrder(176, 1,
+			contract.Contract{Symbol: "X", SecType: "STK", Exchange: "SMART", Currency: "USD"},
+			order.Order{Action: "BUY", TotalQuantity: "1", OrderType: "MKT", Tif: "DAY", Transmit: false})},
 		{"CancelOrder", EncodeCancelOrder(176, 1)},
 		{"ReqHistoricalData", EncodeReqHistoricalData(1, 0, "X", "STK", "", 0, "", "", "SMART", "", "USD", "", "", false, "", "1 hour", "1 D", true, "TRADES", 1, false)},
 		{"CancelHistoricalData", EncodeCancelHistoricalData(1)},
@@ -279,6 +283,12 @@ func TestEncodeMessages_AllFramed(t *testing.T) {
 		{"ReqRealTimeBars", EncodeReqRealTimeBars(1, 0, "X", "STK", "", 0, "", "", "SMART", "", "USD", "", "", 5, "TRADES", true)},
 		{"CancelRealTimeBars", EncodeCancelRealTimeBars(1)},
 		{"ReqMatchingSymbols", EncodeReqMatchingSymbols(1, "X")},
+		{"ReqExecutions", EncodeReqExecutions(176, 1, 0, "", "", "", "", "", "", 0, nil)},
+		{"ReqAccountSummary", EncodeReqAccountSummary(1, "All", "NetLiquidation")},
+		{"CancelAccountSummary", EncodeCancelAccountSummary(1)},
+		{"ReqMarketDataType", EncodeReqMarketDataType(1)},
+		{"ReqFundamentalData", EncodeReqFundamentalData(1, 0, "X", "STK", "SMART", "", "USD", "", "ReportSnapshot")},
+		{"CancelFundamentalData", EncodeCancelFundamentalData(1)},
 	}
 
 	for _, m := range messages {
@@ -291,5 +301,57 @@ func TestEncodeMessages_AllFramed(t *testing.T) {
 				t.Errorf("frame length mismatch: header=%d, actual=%d", msgLen, len(m.data)-4)
 			}
 		})
+	}
+}
+
+// TestEncodeBuilders_SourceReturnsFrame statically verifies that every
+// Encode* builder in this package ends with `return e.Frame()`. A builder
+// that returns e.Bytes() ships an unframed payload, which desynchronizes
+// the TWS wire protocol for the rest of the connection.
+func TestEncodeBuilders_SourceReturnsFrame(t *testing.T) {
+	fset := token.NewFileSet()
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatalf("read dir: %v", err)
+	}
+
+	checked := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, entry.Name(), nil, 0)
+		if err != nil {
+			t.Fatalf("parse %s: %v", entry.Name(), err)
+		}
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || !strings.HasPrefix(fn.Name.Name, "Encode") || fn.Body == nil {
+				continue
+			}
+			checked++
+			ast.Inspect(fn.Body, func(n ast.Node) bool {
+				ret, ok := n.(*ast.ReturnStmt)
+				if !ok {
+					return true
+				}
+				for _, res := range ret.Results {
+					call, ok := res.(*ast.CallExpr)
+					if !ok {
+						continue
+					}
+					sel, ok := call.Fun.(*ast.SelectorExpr)
+					if ok && sel.Sel.Name == "Bytes" {
+						t.Errorf("%s returns e.Bytes() at %s: must return e.Frame()",
+							fn.Name.Name, fset.Position(ret.Pos()))
+					}
+				}
+				return true
+			})
+		}
+	}
+
+	if checked == 0 {
+		t.Fatal("no Encode* builders found; test is miswired")
 	}
 }

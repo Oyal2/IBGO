@@ -12,8 +12,8 @@ func TestOrder_ZeroValue(t *testing.T) {
 	if o.Action != "" {
 		t.Errorf("zero Action = %q, want empty", o.Action)
 	}
-	if o.TotalQuantity != 0 {
-		t.Errorf("zero TotalQuantity = %f, want 0", o.TotalQuantity)
+	if o.TotalQuantity != "" {
+		t.Errorf("zero TotalQuantity = %s, want empty", o.TotalQuantity)
 	}
 	if o.OrderType != "" {
 		t.Errorf("zero OrderType = %q, want empty", o.OrderType)
@@ -35,7 +35,7 @@ func TestOrder_ZeroValue(t *testing.T) {
 func TestOrder_LiteralConstruction(t *testing.T) {
 	o := Order{
 		Action:        "BUY",
-		TotalQuantity: 100,
+		TotalQuantity: "100",
 		OrderType:     "REL",
 		AuxPrice:      0.05,
 		Transmit:      true,
@@ -43,7 +43,7 @@ func TestOrder_LiteralConstruction(t *testing.T) {
 	}
 
 	assertEqual(t, "Action", o.Action, "BUY")
-	assertFloat(t, "TotalQuantity", o.TotalQuantity, 100)
+	assertFloat(t, "TotalQuantity", o.TotalQuantity.Float64(), 100)
 	assertEqual(t, "OrderType", o.OrderType, "REL")
 	assertFloat(t, "AuxPrice", o.AuxPrice, 0.05)
 	if !o.Transmit {

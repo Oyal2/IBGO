@@ -114,7 +114,7 @@ func TestTCP_ConnectAndHandshake(t *testing.T) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		serverVer, connTime, err := performHandshake(ctx, clientConn, 1)
+		serverVer, connTime, err := performHandshake(ctx, clientConn, 1, "", "")
 		if err == nil {
 			tp.serverVersion = serverVer
 			tp.connectionTime = connTime

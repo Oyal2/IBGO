@@ -1,5 +1,7 @@
 package event
 
+import "github.com/Oyal2/IBGO/decimal"
+
 // Position represents a single portfolio position.
 type Position struct {
 	Account                      string
@@ -14,7 +16,7 @@ type Position struct {
 	SecType                      string
 	Exchange                     string
 	Currency                     string
-	Quantity                     float64
+	Quantity                     decimal.Decimal
 	AvgCost                      float64
 	Done                         bool // True on positionEnd message.
 }

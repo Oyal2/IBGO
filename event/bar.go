@@ -1,5 +1,7 @@
 package event
 
+import "github.com/Oyal2/IBGO/decimal"
+
 // OHLCV represents a single OHLCV bar (historical or real-time).
 type OHLCV struct {
 	Date   string
@@ -7,8 +9,8 @@ type OHLCV struct {
 	High   float64
 	Low    float64
 	Close  float64
-	Volume float64
-	WAP    float64
+	Volume decimal.Decimal
+	WAP    decimal.Decimal
 	Count  int
 }
 

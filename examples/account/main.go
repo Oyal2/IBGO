@@ -48,7 +48,8 @@ func main() {
 	duration := flag.Duration("duration", 10*time.Second, "how long to collect updates")
 	flag.Parse()
 
-	c, err := client.New(client.WithPaperTrading())
+	c, err := client.New(client.WithTWS())
+
 	if err != nil {
 		log.Fatalf("client.New: %v", err)
 	}

@@ -121,8 +121,8 @@ func printTick(symbol string, t event.Tick) {
 	switch {
 	case t.Price != 0:
 		fmt.Printf("%-6s  tick=%2d  price=%.4f\n", symbol, t.TickType, t.Price)
-	case t.Size != 0:
-		fmt.Printf("%-6s  tick=%2d  size=%.0f\n", symbol, t.TickType, t.Size)
+	case t.Size.Float64() != 0:
+		fmt.Printf("%-6s  tick=%2d  size=%s\n", symbol, t.TickType, t.Size)
 	case t.Value != "":
 		fmt.Printf("%-6s  tick=%2d  value=%s\n", symbol, t.TickType, t.Value)
 	}

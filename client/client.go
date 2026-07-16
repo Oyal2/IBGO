@@ -11,6 +11,8 @@ import (
 
 	"github.com/Oyal2/IBGO/event"
 	"github.com/Oyal2/IBGO/internal/dispatcher"
+	"github.com/Oyal2/IBGO/internal/protocol"
+	"github.com/Oyal2/IBGO/internal/queue"
 	"github.com/Oyal2/IBGO/internal/ratelimit"
 	"github.com/Oyal2/IBGO/internal/transport"
 )
@@ -22,6 +24,14 @@ var (
 	ErrConnectTimeout   = errors.New("ibgo: connection timed out waiting for NextValidID")
 	ErrReadOnlyOrders   = errors.New("ibgo: order operations disabled (read-only mode)")
 	ErrDisconnecting    = errors.New("ibgo: client is disconnecting")
+
+	// ErrServerVersionTooLow is returned by requests that have no legacy
+	// wire encoding at all (e.g. ReqConfig/UpdateConfig) when the
+	// negotiated server version is below the feature's minimum. Every
+	// other request in this package instead falls back to a legacy
+	// encoding below its protobuf gate; these do not, matching the
+	// official client's own hard error in this case.
+	ErrServerVersionTooLow = errors.New("ibgo: server version too low for this request")
 )
 
 // Client is the primary interface for communicating with IB Gateway or TWS.
@@ -54,18 +64,46 @@ type Client struct {
 	// --- Typed event channels (consumer-facing) ---
 	// Created in New(), closed in Disconnect().
 
-	ticks          chan event.Tick
-	orders         chan event.Order
-	bars           chan event.Bar
-	errs           chan event.IBError
-	positions      chan event.Position
-	account        chan event.Account
-	portfolio      chan event.Portfolio
-	executions     chan event.Execution
-	commissions    chan event.Commission
-	accountSummary chan event.AccountSummary
-	system         chan event.System
-	contracts      chan event.ContractDetails
+	ticks           chan event.Tick
+	orders          chan event.Order
+	bars            chan event.Bar
+	errs            chan event.IBError
+	positions       chan event.Position
+	account         chan event.Account
+	portfolio       chan event.Portfolio
+	executions      chan event.Execution
+	commissions     chan event.Commission
+	accountSummary  chan event.AccountSummary
+	system          chan event.System
+	contracts       chan event.ContractDetails
+	fundamentalData chan event.FundamentalData
+	symbolSamples   chan event.SymbolSamples
+	pnl             chan event.PnL
+	depth           chan event.MarketDepth
+	depthExchanges  chan event.DepthExchanges
+	tickByTick      chan event.TickByTick
+	historicalTicks chan event.HistoricalTicks
+	optionChains    chan event.OptionChainParams
+	headTimestamps  chan event.HeadTimestamp
+	histograms      chan event.Histogram
+	schedules       chan event.HistoricalSchedule
+	scannerData     chan event.ScannerData
+	scannerParams   chan event.ScannerParameters
+	positionsMulti  chan event.PositionMulti
+	accountMulti    chan event.AccountMulti
+	newsBulletins   chan event.NewsBulletin
+	newsProviders   chan event.NewsProviders
+	newsArticles    chan event.NewsArticle
+	historicalNews  chan event.HistoricalNews
+	tickNews        chan event.TickNews
+	wsh             chan event.Wsh
+	fa              chan event.FA
+	softDollarTiers chan event.SoftDollarTiers
+	familyCodes     chan event.FamilyCodes
+	smartComponents chan event.SmartComponents
+	marketRules     chan event.MarketRule
+	displayGroups   chan event.DisplayGroup
+	verify          chan event.Verify
 
 	// --- State ---
 
@@ -73,20 +111,34 @@ type Client struct {
 	serverVer int          // Negotiated protocol version.
 	connTime  string       // Server-reported connection time.
 
+	// reconnectOffset cycles through client IDs when quick-disconnect patterns
+	// suggest the base client ID is rejected (IB error 326). connectedAt records
+	// the time setState(ConnStateConnected) was last called so handleConnectionLost
+	// can detect brief connections indicative of a 326 rejection.
+	connectedAt     atomic.Int64 // unix nanos; 0 until first reconnect
+	reconnectOffset atomic.Int32 // 0..7; added to opts.clientID in reconnectLoop
+
 	managedAccounts []string
 
-	nextReqID    atomic.Int64 // Monotonically increasing request IDs.
-	nextOrderID  atomic.Int64 // Next valid order ID from IB.
-	orderIDReady chan bool    // Closed when first NextValidID is received.
-	orderIDOnce  sync.Once    // Ensures orderIDReady is closed exactly once.
+	nextReqID   atomic.Int64 // Monotonically increasing request IDs.
+	nextOrderID atomic.Int64 // Next valid order ID from IB.
+
+	// orderIDReady is closed when NextValidID arrives for the current
+	// connection and replaced on reconnect. Guarded by mu — waitForReady,
+	// setNextOrderID, and reconnectLoop touch it from different goroutines.
+	orderIDReady chan bool
 
 	// --- Lifecycle ---
 
-	ctx    context.Context    // Scoped to the client's lifetime.
-	cancel context.CancelFunc // Cancels ctx, triggering shutdown.
-	wg     sync.WaitGroup     // Tracks all client-owned goroutines.
+	ctx       context.Context    // Scoped to the client's lifetime.
+	cancel    context.CancelFunc // Cancels ctx, triggering shutdown.
+	wg        sync.WaitGroup     // Tracks all client-owned goroutines.
+	closeOnce sync.Once          // Ensures event channels close exactly once.
 
-	mu sync.RWMutex // Guards transport and dispatcher during reconnection.
+	// mu guards the fields that reconnection swaps out: transport,
+	// dispatcher, limiter, serverVer, connTime, managedAccounts, and
+	// orderIDReady.
+	mu sync.RWMutex
 }
 
 // New creates a new Client with the given options. The client is not
@@ -117,26 +169,56 @@ func New(opts ...Option) (*Client, error) {
 		logger: cfg.logger,
 
 		// Create buffered channels. Sizes are configurable via options.
-		ticks:          make(chan event.Tick, cfg.tickBufSize),
-		orders:         make(chan event.Order, cfg.orderBufSize),
-		bars:           make(chan event.Bar, cfg.barBufSize),
-		errs:           make(chan event.IBError, cfg.errorBufSize),
-		positions:      make(chan event.Position, cfg.positionBufSize),
-		account:        make(chan event.Account, cfg.accountBufSize),
-		system:         make(chan event.System, cfg.systemBufSize),
-		contracts:      make(chan event.ContractDetails, cfg.contractBufSize),
-		portfolio:      make(chan event.Portfolio, cfg.portfolioBufSize),
-		executions:     make(chan event.Execution, cfg.executionBufSize),
-		commissions:    make(chan event.Commission, cfg.commissionBufSize),
-		accountSummary: make(chan event.AccountSummary, cfg.accountSummaryBufSize),
-		orderIDReady:   make(chan bool),
+		ticks:           make(chan event.Tick, cfg.tickBufSize),
+		orders:          make(chan event.Order, cfg.orderBufSize),
+		bars:            make(chan event.Bar, cfg.barBufSize),
+		errs:            make(chan event.IBError, cfg.errorBufSize),
+		positions:       make(chan event.Position, cfg.positionBufSize),
+		account:         make(chan event.Account, cfg.accountBufSize),
+		system:          make(chan event.System, cfg.systemBufSize),
+		contracts:       make(chan event.ContractDetails, cfg.contractBufSize),
+		portfolio:       make(chan event.Portfolio, cfg.portfolioBufSize),
+		executions:      make(chan event.Execution, cfg.executionBufSize),
+		commissions:     make(chan event.Commission, cfg.commissionBufSize),
+		accountSummary:  make(chan event.AccountSummary, cfg.accountSummaryBufSize),
+		fundamentalData: make(chan event.FundamentalData, cfg.fundamentalDataBufSize),
+		symbolSamples:   make(chan event.SymbolSamples, cfg.symbolSamplesBufSize),
+		pnl:             make(chan event.PnL, cfg.pnlBufSize),
+		depth:           make(chan event.MarketDepth, cfg.depthBufSize),
+		depthExchanges:  make(chan event.DepthExchanges, cfg.depthExchangesBufSize),
+		tickByTick:      make(chan event.TickByTick, cfg.tickByTickBufSize),
+		historicalTicks: make(chan event.HistoricalTicks, cfg.historicalTicksBufSize),
+		optionChains:    make(chan event.OptionChainParams, cfg.optionChainBufSize),
+		headTimestamps:  make(chan event.HeadTimestamp, cfg.headTimestampBufSize),
+		histograms:      make(chan event.Histogram, cfg.histogramBufSize),
+		schedules:       make(chan event.HistoricalSchedule, cfg.scheduleBufSize),
+		scannerData:     make(chan event.ScannerData, cfg.scannerDataBufSize),
+		scannerParams:   make(chan event.ScannerParameters, cfg.scannerParamsBufSize),
+		positionsMulti:  make(chan event.PositionMulti, cfg.positionsMultiBufSize),
+		accountMulti:    make(chan event.AccountMulti, cfg.accountMultiBufSize),
+		newsBulletins:   make(chan event.NewsBulletin, cfg.newsBulletinsBufSize),
+		newsProviders:   make(chan event.NewsProviders, cfg.newsProvidersBufSize),
+		newsArticles:    make(chan event.NewsArticle, cfg.newsArticlesBufSize),
+		historicalNews:  make(chan event.HistoricalNews, cfg.historicalNewsBufSize),
+		tickNews:        make(chan event.TickNews, cfg.tickNewsBufSize),
+		wsh:             make(chan event.Wsh, cfg.wshBufSize),
+		fa:              make(chan event.FA, cfg.faBufSize),
+		softDollarTiers: make(chan event.SoftDollarTiers, cfg.softDollarTiersBufSize),
+		familyCodes:     make(chan event.FamilyCodes, cfg.familyCodesBufSize),
+		smartComponents: make(chan event.SmartComponents, cfg.smartComponentsBufSize),
+		marketRules:     make(chan event.MarketRule, cfg.marketRulesBufSize),
+		displayGroups:   make(chan event.DisplayGroup, cfg.displayGroupsBufSize),
+		verify:          make(chan event.Verify, cfg.verifyBufSize),
+		orderIDReady:    make(chan bool),
 
 		ctx:    ctx,
 		cancel: cancel,
 	}
 
 	c.state.Store(event.ConnStateDisconnected)
-	c.nextReqID.Store(1)
+	// NextReqID uses Add(1), so a zero start yields 1 for the first
+	// request, matching the documented behavior.
+	c.nextReqID.Store(0)
 
 	return c, nil
 }
@@ -176,7 +258,8 @@ func (c *Client) Connect(ctx context.Context) error {
 	// --- Step 1: Create and connect the transport layer. ---
 	tp := c.opts.transporter
 	if tp == nil {
-		tp = transport.NewTCP(c.opts.host, c.opts.port, c.opts.clientID, c.logger)
+		tp = transport.NewTCP(c.opts.host, c.opts.port, c.opts.clientID,
+			c.opts.connectOptions, c.opts.optionalCapabilities, c.logger)
 	}
 	if err := tp.Connect(ctx); err != nil {
 		c.setState(event.ConnStateDisconnected)
@@ -197,27 +280,57 @@ func (c *Client) Connect(ctx context.Context) error {
 	)
 
 	// --- Step 2: Set/Create the rate limiter. ---
-	c.limiter = c.opts.rateLimiter
-	if c.limiter == nil {
-		c.limiter = ratelimit.NewTokenBucketLimiter(c.opts.rateLimit)
+	lim := c.opts.rateLimiter
+	if lim == nil {
+		lim = ratelimit.NewTokenBucketLimiter(c.opts.rateLimit)
 	}
 
 	// --- Step 3: Create the dispatcher. ---
 	c.mu.Lock()
+	c.limiter = lim
 	c.dispatcher = dispatcher.NewMessageDispatcher(
+		c.ctx,
 		dispatcher.Channels{
-			Ticks:          c.ticks,
-			Orders:         c.orders,
-			Bars:           c.bars,
-			Errors:         c.errs,
-			Positions:      c.positions,
-			Account:        c.account,
-			Portfolio:      c.portfolio,
-			Executions:     c.executions,
-			Commissions:    c.commissions,
-			AccountSummary: c.accountSummary,
-			System:         c.system,
-			Contracts:      c.contracts,
+			Ticks:           c.ticks,
+			Orders:          c.orders,
+			Bars:            c.bars,
+			Errors:          c.errs,
+			Positions:       c.positions,
+			Account:         c.account,
+			Portfolio:       c.portfolio,
+			Executions:      c.executions,
+			Commissions:     c.commissions,
+			AccountSummary:  c.accountSummary,
+			System:          c.system,
+			Contracts:       c.contracts,
+			FundamentalData: c.fundamentalData,
+			SymbolSamples:   c.symbolSamples,
+			PnL:             c.pnl,
+			Depth:           c.depth,
+			DepthExchanges:  c.depthExchanges,
+			TickByTick:      c.tickByTick,
+			HistoricalTicks: c.historicalTicks,
+			OptionChains:    c.optionChains,
+			HeadTimestamps:  c.headTimestamps,
+			Histograms:      c.histograms,
+			Schedules:       c.schedules,
+			ScannerData:     c.scannerData,
+			ScannerParams:   c.scannerParams,
+			PositionsMulti:  c.positionsMulti,
+			AccountMulti:    c.accountMulti,
+			NewsBulletins:   c.newsBulletins,
+			NewsProviders:   c.newsProviders,
+			NewsArticles:    c.newsArticles,
+			HistoricalNews:  c.historicalNews,
+			TickNews:        c.tickNews,
+			Wsh:             c.wsh,
+			FA:              c.fa,
+			SoftDollarTiers: c.softDollarTiers,
+			FamilyCodes:     c.familyCodes,
+			SmartComponents: c.smartComponents,
+			MarketRules:     c.marketRules,
+			DisplayGroups:   c.displayGroups,
+			Verify:          c.verify,
 		},
 		c.serverVer,
 		c.logger,
@@ -239,10 +352,10 @@ func (c *Client) Connect(ctx context.Context) error {
 		// Teardown on failure.
 		c.cancel()
 		c.wg.Wait()
-		if err := c.transport.Close(); err != nil {
+		if err := tp.Close(); err != nil {
 			c.logger.Warn("failed to close transport", "error", err)
 		}
-		c.limiter.Close()
+		lim.Close()
 		c.setState(event.ConnStateDisconnected)
 		return err
 	}
@@ -304,11 +417,16 @@ func (c *Client) Disconnect() {
 		close(done)
 	}()
 
+	channelsSafeToClose := true
 	select {
 	case <-done:
 		// Clean exit.
 	case <-time.After(c.opts.shutdownTimeout):
-		c.logger.Warn("shutdown timeout exceeded, forcing close",
+		// A goroutine is stuck and may still write to an event channel;
+		// closing now would panic it. Leave the channels open — producers
+		// stop via ctx cancellation instead.
+		channelsSafeToClose = false
+		c.logger.Warn("shutdown timeout exceeded; leaving event channels open",
 			"timeout", c.opts.shutdownTimeout,
 		)
 	}
@@ -319,9 +437,10 @@ func (c *Client) Disconnect() {
 	}
 
 	// Close all event channels. Consumers doing `range` will unblock.
-	c.closeChannels()
+	if channelsSafeToClose {
+		c.closeChannels()
+	}
 
-	// Emit final system event before closing.
 	c.logger.Info("disconnected")
 }
 
@@ -368,6 +487,128 @@ func (c *Client) Commissions() <-chan event.Commission { return c.commissions }
 // AccountSummary returns a read-only channel of account summary events.
 func (c *Client) AccountSummary() <-chan event.AccountSummary { return c.accountSummary }
 
+// FundamentalData returns a read-only channel of Refinitiv/Reuters fundamental
+// data report events. Events are delivered in response to ReqFundamentalData.
+func (c *Client) FundamentalData() <-chan event.FundamentalData { return c.fundamentalData }
+
+// SymbolSamples returns a read-only channel of symbol lookup results,
+// delivered in response to ReqMatchingSymbols.
+func (c *Client) SymbolSamples() <-chan event.SymbolSamples { return c.symbolSamples }
+
+// PnL returns a read-only channel of profit-and-loss updates, delivered
+// in response to ReqPnL and ReqPnLSingle subscriptions.
+func (c *Client) PnL() <-chan event.PnL { return c.pnl }
+
+// Depth returns a read-only channel of order-book updates, delivered in
+// response to ReqMktDepth subscriptions.
+func (c *Client) Depth() <-chan event.MarketDepth { return c.depth }
+
+// DepthExchanges returns a read-only channel of depth-capable exchange
+// listings, delivered in response to ReqMktDepthExchanges.
+func (c *Client) DepthExchanges() <-chan event.DepthExchanges { return c.depthExchanges }
+
+// TickByTick returns a read-only channel of tick-by-tick data, delivered
+// in response to ReqTickByTickData subscriptions.
+func (c *Client) TickByTick() <-chan event.TickByTick { return c.tickByTick }
+
+// HistoricalTicks returns a read-only channel of historical tick batches,
+// delivered in response to ReqHistoricalTicks.
+func (c *Client) HistoricalTicks() <-chan event.HistoricalTicks { return c.historicalTicks }
+
+// OptionChains returns a read-only channel of option chain parameters,
+// delivered in response to ReqSecDefOptParams. The final event of a
+// request has Done=true.
+func (c *Client) OptionChains() <-chan event.OptionChainParams { return c.optionChains }
+
+// HeadTimestamps returns a read-only channel of earliest-data timestamps,
+// delivered in response to ReqHeadTimestamp.
+func (c *Client) HeadTimestamps() <-chan event.HeadTimestamp { return c.headTimestamps }
+
+// Histograms returns a read-only channel of histogram responses,
+// delivered in response to ReqHistogramData.
+func (c *Client) Histograms() <-chan event.Histogram { return c.histograms }
+
+// Schedules returns a read-only channel of trading-schedule responses,
+// delivered for ReqHistoricalData requests with whatToShow "SCHEDULE".
+func (c *Client) Schedules() <-chan event.HistoricalSchedule { return c.schedules }
+
+// ScannerData returns a read-only channel of market scanner result rows,
+// delivered in response to ReqScannerSubscription. The final event of
+// each scan snapshot has Done=true.
+func (c *Client) ScannerData() <-chan event.ScannerData { return c.scannerData }
+
+// ScannerParams returns a read-only channel of scanner parameters XML
+// documents, delivered in response to ReqScannerParameters.
+func (c *Client) ScannerParams() <-chan event.ScannerParameters { return c.scannerParams }
+
+// PositionsMulti returns a read-only channel of position events,
+// delivered in response to ReqPositionsMulti. The final event of each
+// snapshot has Done=true.
+func (c *Client) PositionsMulti() <-chan event.PositionMulti { return c.positionsMulti }
+
+// AccountMulti returns a read-only channel of account value update
+// events, delivered in response to ReqAccountUpdatesMulti. The final
+// event of each snapshot has Done=true.
+func (c *Client) AccountMulti() <-chan event.AccountMulti { return c.accountMulti }
+
+// NewsBulletins returns a read-only channel of IB system news bulletins,
+// delivered after ReqNewsBulletins.
+func (c *Client) NewsBulletins() <-chan event.NewsBulletin { return c.newsBulletins }
+
+// NewsProviders returns a read-only channel of news provider listings,
+// delivered in response to ReqNewsProviders.
+func (c *Client) NewsProviders() <-chan event.NewsProviders { return c.newsProviders }
+
+// NewsArticles returns a read-only channel of news article bodies,
+// delivered in response to ReqNewsArticle.
+func (c *Client) NewsArticles() <-chan event.NewsArticle { return c.newsArticles }
+
+// HistoricalNews returns a read-only channel of historical news headlines,
+// delivered in response to ReqHistoricalNews. The final event of each
+// request has Done=true.
+func (c *Client) HistoricalNews() <-chan event.HistoricalNews { return c.historicalNews }
+
+// TickNews returns a read-only channel of real-time news headlines tied to
+// a market data subscription.
+func (c *Client) TickNews() <-chan event.TickNews { return c.tickNews }
+
+// Wsh returns a read-only channel of Wall Street Horizon responses,
+// delivered in response to ReqWshMetaData (IsEvent=false) and
+// ReqWshEventData (IsEvent=true).
+func (c *Client) Wsh() <-chan event.Wsh { return c.wsh }
+
+// FA returns a read-only channel of Financial Advisor configuration data,
+// delivered in response to RequestFA (DataType/XML populated) and
+// ReplaceFA (ReqID/Text populated, Done=true).
+func (c *Client) FA() <-chan event.FA { return c.fa }
+
+// SoftDollarTiers returns a read-only channel of the account's pre-defined
+// soft dollar tiers, delivered in response to ReqSoftDollarTiers.
+func (c *Client) SoftDollarTiers() <-chan event.SoftDollarTiers { return c.softDollarTiers }
+
+// FamilyCodes returns a read-only channel of the account's family codes,
+// delivered in response to ReqFamilyCodes.
+func (c *Client) FamilyCodes() <-chan event.FamilyCodes { return c.familyCodes }
+
+// SmartComponents returns a read-only channel of SMART-routing exchange
+// bit maps, delivered in response to ReqSmartComponents.
+func (c *Client) SmartComponents() <-chan event.SmartComponents { return c.smartComponents }
+
+// MarketRules returns a read-only channel of price increment schedules,
+// delivered in response to ReqMarketRule.
+func (c *Client) MarketRules() <-chan event.MarketRule { return c.marketRules }
+
+// DisplayGroups returns a read-only channel of TWS color-grouped window
+// (display group) state, delivered in response to QueryDisplayGroups
+// (Groups populated) and SubscribeToGroupEvents (Updated=true,
+// ContractInfo populated).
+func (c *Client) DisplayGroups() <-chan event.DisplayGroup { return c.displayGroups }
+
+// Verify returns a read-only channel of IB's internal ISV verification
+// handshake responses, delivered in response to VerifyRequest,
+// VerifyMessage, VerifyAndAuthRequest, and VerifyAndAuthMessage.
+func (c *Client) Verify() <-chan event.Verify { return c.verify }
+
 // ---------------------------------------------------------------------------
 // State accessors
 // ---------------------------------------------------------------------------
@@ -408,23 +649,54 @@ func (c *Client) NextOrderID() int {
 //
 // It is safe for concurrent use from multiple goroutines.
 func (c *Client) send(ctx context.Context, data []byte) error {
+	return c.sendFramed(ctx, data, false)
+}
+
+// sendProto transmits an already-protobuf-framed message (the output of
+// protocol.FrameProto, used by proto-encoded requests at serverVersion >=
+// MinServerVerProtobuf). FrameProto already emits the raw 4-byte big-endian
+// msgId framing the server expects at 201+, so this path skips the
+// legacy-to-raw-int reframing that send() applies — a legacy Encode* message
+// still gets reframed, a proto-framed message passes through untouched.
+func (c *Client) sendProto(ctx context.Context, data []byte) error {
+	return c.sendFramed(ctx, data, true)
+}
+
+// sendFramed is the single send path. It rate-limits and writes data to the
+// transport. When alreadyRawInt is false and serverVersion >= 201, the legacy
+// ASCII-msgId framing is reframed to the raw 4-byte big-endian msgId format;
+// when true (proto frames), the payload is sent verbatim.
+func (c *Client) sendFramed(ctx context.Context, data []byte, alreadyRawInt bool) error {
 	// Check connection state.
 	if c.State() != event.ConnStateReady {
 		return ErrNotConnected
 	}
 
+	c.mu.RLock()
+	tp := c.transport
+	lim := c.limiter
+	c.mu.RUnlock()
+
+	if tp == nil || lim == nil {
+		return ErrNotConnected
+	}
+
 	// Rate limit.
-	if err := c.limiter.Wait(ctx); err != nil {
+	if err := lim.Wait(ctx); err != nil {
 		return fmt.Errorf("ibgo: rate limit: %w", err)
 	}
 
-	// Send through transport.
-	c.mu.RLock()
-	tp := c.transport
-	c.mu.RUnlock()
-
-	if tp == nil {
-		return ErrNotConnected
+	// At/above MIN_SERVER_VER_PROTOBUF (201) the server expects a raw
+	// 4-byte big-endian msgId prefix instead of the legacy ASCII msgId
+	// field. Reframe here — the single send path — so the ~95 Encode*
+	// functions stay byte-identical to their golden captures. Proto-framed
+	// payloads (alreadyRawInt) already carry this framing and are exempt.
+	if !alreadyRawInt && c.ServerVersion() >= protocol.MinServerVerProtobuf {
+		reframed, err := protocol.ReframeRawInt(data)
+		if err != nil {
+			return fmt.Errorf("ibgo: reframe raw-int msgId: %w", err)
+		}
+		data = reframed
 	}
 
 	if err := tp.Send(data); err != nil {
@@ -438,12 +710,15 @@ func (c *Client) send(ctx context.Context, data []byte) error {
 // Internal: goroutines
 // ---------------------------------------------------------------------------
 
-// dispatchLoop reads raw messages from the transport and routes them
-// through the dispatcher to the typed event channels.
+// dispatchLoop moves raw messages from the transport to the dispatcher
+// through an unbounded queue, mirroring the official clients' design
+// (EReader thread → unbounded message queue → decode/callback thread).
 //
-// This runs as a single goroutine — no locks needed inside the
-// dispatcher itself. If parsing is slow, the transport's read buffer
-// absorbs the backpressure.
+// The feeder goroutine drains the transport as fast as messages arrive,
+// so a slow event-channel consumer can never backpressure the socket
+// reader — it only grows the queue. The drainer (this goroutine) decodes
+// sequentially, preserving message order, and delivers events with
+// lossless blocking sends.
 func (c *Client) dispatchLoop() {
 	defer c.wg.Done()
 
@@ -456,22 +731,43 @@ func (c *Client) dispatchLoop() {
 		return
 	}
 
-	msgs := tp.Messages()
+	q := queue.NewUnbounded[[]byte](func(depth int) {
+		c.logger.Warn("dispatch queue growing — a consumer is not draining its event channel",
+			"depth", depth,
+		)
+	})
 
-	for {
-		select {
-		case <-c.ctx.Done():
-			return
+	// Feeder: transport → queue. Owns connection-loss detection.
+	c.wg.Add(1)
+	go func() {
+		defer c.wg.Done()
+		defer q.Close()
 
-		case data, ok := <-msgs:
-			if !ok {
-				// Transport closed the channel — connection lost.
-				c.handleConnectionLost()
+		msgs := tp.Messages()
+		for {
+			select {
+			case <-c.ctx.Done():
 				return
-			}
 
-			disp.Dispatch(data)
+			case data, ok := <-msgs:
+				if !ok {
+					// Transport closed the channel — connection lost.
+					c.handleConnectionLost()
+					return
+				}
+				q.Push(data)
+			}
 		}
+	}()
+
+	// Drainer: queue → dispatcher → typed event channels. Processes
+	// whatever is already queued even after close, then exits.
+	for {
+		data, ok := q.Pop()
+		if !ok {
+			return
+		}
+		disp.Dispatch(data)
 	}
 }
 
@@ -483,7 +779,7 @@ func (c *Client) dispatchLoop() {
 // system channel, which indicates IB Gateway is fully ready.
 func (c *Client) waitForReady(ctx context.Context) error {
 	select {
-	case <-c.orderIDReady:
+	case <-c.orderIDGate():
 		c.setState(event.ConnStateReady)
 		return nil
 	case <-ctx.Done():
@@ -517,6 +813,30 @@ func (c *Client) ManagedAccounts() []string {
 // closes unexpectedly. If auto-reconnect is enabled, it triggers
 // the reconnection loop.
 func (c *Client) handleConnectionLost() {
+	// During Disconnect the transport also closes; that is not a lost
+	// connection, and spawning a reconnect loop would fight the shutdown.
+	select {
+	case <-c.ctx.Done():
+		return
+	default:
+	}
+
+	// If the connection lasted < 2 s, it was almost certainly rejected with
+	// IB error 326 (client ID in use). Increment reconnectOffset so the next
+	// attempt uses a different client ID. If the connection was long-lived,
+	// reset the offset — the base ID is free again.
+	if at := c.connectedAt.Load(); at != 0 {
+		elapsed := time.Since(time.Unix(0, at))
+		if elapsed < 2*time.Second {
+			next := (c.reconnectOffset.Load() + 1) % 8
+			c.reconnectOffset.Store(next)
+			c.logger.Warn("brief connection lost — likely client ID rejected (326); cycling ID",
+				"elapsed_ms", elapsed.Milliseconds(), "next_offset", next)
+		} else {
+			c.reconnectOffset.Store(0)
+		}
+	}
+
 	c.logger.Warn("connection lost")
 
 	c.emitSystem(event.System{
@@ -525,13 +845,21 @@ func (c *Client) handleConnectionLost() {
 		Timestamp: time.Now(),
 	})
 
-	if c.opts.autoReconnect {
-		c.setState(event.ConnStateReconnecting)
-		c.wg.Add(1)
-		go c.reconnectLoop()
-	} else {
+	if !c.opts.autoReconnect {
 		c.setState(event.ConnStateDisconnected)
+		return
 	}
+
+	// A single reconnectLoop owns recovery. If one is already running
+	// (state Reconnecting), this loss came from a transport it abandoned;
+	// don't spawn a second loop.
+	if c.State() == event.ConnStateReconnecting {
+		return
+	}
+
+	c.setState(event.ConnStateReconnecting)
+	c.wg.Add(1)
+	go c.reconnectLoop()
 }
 
 // reconnectLoop attempts to re-establish the connection with
@@ -566,60 +894,20 @@ func (c *Client) reconnectLoop() {
 
 		tp := c.opts.transporter
 		if tp == nil {
-			tp = transport.NewTCP(c.opts.host, c.opts.port, c.opts.clientID, c.logger)
+			// Apply reconnectOffset to cycle client IDs when the base ID is
+			// still registered (IB error 326 causes quick-disconnect pattern).
+			offset := int(c.reconnectOffset.Load())
+			tryID := ((c.opts.clientID - 1 + offset) % 32) + 1
+			tp = transport.NewTCP(c.opts.host, c.opts.port, tryID,
+				c.opts.connectOptions, c.opts.optionalCapabilities, c.logger)
 		}
 		err := tp.Connect(attemptCtx)
 		attemptCancel()
 		if err == nil {
-			// Reconnected successfully.
-			c.mu.Lock()
-			c.transport = tp
-			c.serverVer = tp.ServerVersion()
-			c.connTime = tp.ConnectionTime()
-			c.dispatcher = dispatcher.NewMessageDispatcher(
-				dispatcher.Channels{
-					Ticks:          c.ticks,
-					Orders:         c.orders,
-					Bars:           c.bars,
-					Errors:         c.errs,
-					Positions:      c.positions,
-					Account:        c.account,
-					Portfolio:      c.portfolio,
-					Executions:     c.executions,
-					Commissions:    c.commissions,
-					AccountSummary: c.accountSummary,
-					System:         c.system,
-					Contracts:      c.contracts,
-				},
-				c.serverVer,
-				c.logger,
-				dispatcher.Callbacks{
-					OnNextOrderID:     c.setNextOrderID,
-					OnManagedAccounts: c.setManagedAccounts,
-				},
-			)
-			c.mu.Unlock()
-
-			// Reset the orderID gate for the new connection.
-			c.orderIDReady = make(chan bool)
-			c.orderIDOnce = sync.Once{}
-
-			c.setState(event.ConnStateConnected)
-			c.limiter = c.opts.rateLimiter
-			if c.limiter == nil {
-				c.limiter = ratelimit.NewTokenBucketLimiter(c.opts.rateLimit)
+			err = c.finishReconnect(tp, attempt)
+			if err == nil {
+				return
 			}
-
-			// Start dispatch loop for the new connection.
-			c.wg.Add(1)
-			go c.dispatchLoop()
-
-			c.logger.Info("reconnected",
-				"attempt", attempt,
-				"server_version", c.serverVer,
-			)
-
-			return
 		}
 
 		c.logger.Warn("reconnect failed",
@@ -643,19 +931,145 @@ func (c *Client) reconnectLoop() {
 	}
 }
 
+// finishReconnect installs a freshly handshaken transport, restarts the
+// dispatch pipeline, and waits for NextValidID — the same Ready gate that
+// Connect uses. On any failure it tears the transport back down and
+// returns an error so reconnectLoop applies backoff and retries; the
+// connection state stays Reconnecting throughout, so this loop remains
+// the single owner of recovery.
+func (c *Client) finishReconnect(tp transport.Transporter, attempt int) error {
+	lim := c.opts.rateLimiter
+	if lim == nil {
+		lim = ratelimit.NewTokenBucketLimiter(c.opts.rateLimit)
+	}
+
+	c.mu.Lock()
+	c.transport = tp
+	c.serverVer = tp.ServerVersion()
+	c.connTime = tp.ConnectionTime()
+	c.limiter = lim
+	// Reset the orderID gate for the new connection.
+	c.orderIDReady = make(chan bool)
+	c.dispatcher = dispatcher.NewMessageDispatcher(
+		c.ctx,
+		dispatcher.Channels{
+			Ticks:           c.ticks,
+			Orders:          c.orders,
+			Bars:            c.bars,
+			Errors:          c.errs,
+			Positions:       c.positions,
+			Account:         c.account,
+			Portfolio:       c.portfolio,
+			Executions:      c.executions,
+			Commissions:     c.commissions,
+			AccountSummary:  c.accountSummary,
+			System:          c.system,
+			Contracts:       c.contracts,
+			FundamentalData: c.fundamentalData,
+			SymbolSamples:   c.symbolSamples,
+			PnL:             c.pnl,
+			Depth:           c.depth,
+			DepthExchanges:  c.depthExchanges,
+			TickByTick:      c.tickByTick,
+			HistoricalTicks: c.historicalTicks,
+			OptionChains:    c.optionChains,
+			HeadTimestamps:  c.headTimestamps,
+			Histograms:      c.histograms,
+			Schedules:       c.schedules,
+			ScannerData:     c.scannerData,
+			ScannerParams:   c.scannerParams,
+			PositionsMulti:  c.positionsMulti,
+			AccountMulti:    c.accountMulti,
+			NewsBulletins:   c.newsBulletins,
+			NewsProviders:   c.newsProviders,
+			NewsArticles:    c.newsArticles,
+			HistoricalNews:  c.historicalNews,
+			TickNews:        c.tickNews,
+			Wsh:             c.wsh,
+			FA:              c.fa,
+			SoftDollarTiers: c.softDollarTiers,
+			FamilyCodes:     c.familyCodes,
+			SmartComponents: c.smartComponents,
+			MarketRules:     c.marketRules,
+			DisplayGroups:   c.displayGroups,
+			Verify:          c.verify,
+		},
+		c.serverVer,
+		c.logger,
+		dispatcher.Callbacks{
+			OnNextOrderID:     c.setNextOrderID,
+			OnManagedAccounts: c.setManagedAccounts,
+		},
+	)
+	c.mu.Unlock()
+
+	// Stamp connectedAt for 326 quick-disconnect detection.
+	c.connectedAt.Store(time.Now().UnixNano())
+
+	// Start dispatch loop for the new connection.
+	c.wg.Add(1)
+	go c.dispatchLoop()
+
+	readyCtx, readyCancel := context.WithTimeout(c.ctx, c.opts.connectTimeout)
+	readyErr := c.waitForReady(readyCtx)
+	readyCancel()
+	if readyErr != nil {
+		// Abandon this transport; its dispatchLoop exits when the message
+		// channel closes and skips spawning another reconnect loop because
+		// the state is still Reconnecting.
+		if closeErr := tp.Close(); closeErr != nil {
+			c.logger.Warn("failed to close transport", "error", closeErr)
+		}
+		lim.Close()
+		return fmt.Errorf("wait for ready: %w", readyErr)
+	}
+
+	c.logger.Info("reconnected and ready",
+		"attempt", attempt,
+		"server_version", tp.ServerVersion(),
+		"next_order_id", c.nextOrderID.Load(),
+	)
+
+	c.emitSystem(event.System{
+		Type:        event.SystemTypeReady,
+		Message:     "reconnected and ready",
+		NextOrderID: int(c.nextOrderID.Load()),
+		Timestamp:   time.Now(),
+	})
+
+	return nil
+}
+
 // ---------------------------------------------------------------------------
 // Internal: state management
 // ---------------------------------------------------------------------------
 
 func (c *Client) setState(s event.ConnState) {
 	c.state.Store(s)
+	if s == event.ConnStateConnected {
+		c.connectedAt.Store(time.Now().UnixNano())
+	}
 }
 
 func (c *Client) setNextOrderID(id int) {
 	c.nextOrderID.Store(int64(id))
-	c.orderIDOnce.Do(func() {
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	select {
+	case <-c.orderIDReady:
+		// Already signalled for this connection.
+	default:
 		close(c.orderIDReady)
-	})
+	}
+}
+
+// orderIDGate returns the channel that closes once NextValidID arrives
+// for the current connection.
+func (c *Client) orderIDGate() chan bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.orderIDReady
 }
 
 // ---------------------------------------------------------------------------
@@ -675,51 +1089,49 @@ func (c *Client) emitSystem(evt event.System) {
 	}
 }
 
-// closeChannels closes all event channels. Must only be called once
-// during Disconnect(). Callers doing `for range c.Ticks()` will
-// unblock and exit their loops.
+// closeChannels closes all event channels exactly once. Callers doing
+// `for range c.Ticks()` will unblock and exit their loops.
 func (c *Client) closeChannels() {
-	safeClose := func(ch interface{}) {
-		defer func() {
-			err := recover()
-			if err != nil {
-				c.logger.Warn("failed to close channel", "error", err)
-			}
-		}() // No-op if already closed.
-		switch v := ch.(type) {
-		case chan event.Tick:
-			close(v)
-		case chan event.Order:
-			close(v)
-		case chan event.Bar:
-			close(v)
-		case chan event.IBError:
-			close(v)
-		case chan event.Position:
-			close(v)
-		case chan event.Account:
-			close(v)
-		case chan event.System:
-			close(v)
-		case chan event.ContractDetails:
-			close(v)
-		case chan event.Portfolio:
-			close(v)
-		case chan event.Execution:
-			close(v)
-		case chan event.Commission:
-			close(v)
-		case chan event.AccountSummary:
-			close(v)
-		}
-	}
-
-	safeClose(c.ticks)
-	safeClose(c.orders)
-	safeClose(c.bars)
-	safeClose(c.errs)
-	safeClose(c.positions)
-	safeClose(c.account)
-	safeClose(c.system)
-	safeClose(c.contracts)
+	c.closeOnce.Do(func() {
+		close(c.ticks)
+		close(c.orders)
+		close(c.bars)
+		close(c.errs)
+		close(c.positions)
+		close(c.account)
+		close(c.portfolio)
+		close(c.executions)
+		close(c.commissions)
+		close(c.accountSummary)
+		close(c.system)
+		close(c.contracts)
+		close(c.fundamentalData)
+		close(c.symbolSamples)
+		close(c.pnl)
+		close(c.depth)
+		close(c.depthExchanges)
+		close(c.tickByTick)
+		close(c.historicalTicks)
+		close(c.optionChains)
+		close(c.headTimestamps)
+		close(c.histograms)
+		close(c.schedules)
+		close(c.scannerData)
+		close(c.scannerParams)
+		close(c.positionsMulti)
+		close(c.accountMulti)
+		close(c.newsBulletins)
+		close(c.newsProviders)
+		close(c.newsArticles)
+		close(c.historicalNews)
+		close(c.tickNews)
+		close(c.wsh)
+		close(c.fa)
+		close(c.softDollarTiers)
+		close(c.familyCodes)
+		close(c.smartComponents)
+		close(c.marketRules)
+		close(c.displayGroups)
+		close(c.verify)
+	})
 }

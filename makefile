@@ -23,10 +23,12 @@ test-unit-v: ## Run unit tests with verbose output
 	go test ./... -race -count=1 -v
 
 test-integration: ## Run integration tests (requires IB Gateway)
+	@if [ ! -d test/integration ]; then echo "test/integration does not exist yet"; exit 1; fi
 	@echo "Requires IB Gateway/TWS running on $${IBGO_HOST:-127.0.0.1}:$${IBGO_PORT:-4002}"
 	go test ./test/integration/... -tags=integration -race -count=1 -v
 
 test-integration-short: ## Run integration tests with short timeout
+	@if [ ! -d test/integration ]; then echo "test/integration does not exist yet"; exit 1; fi
 	go test ./test/integration/... -tags=integration -race -count=1 -v -timeout=60s
 
 test-cover: ## Run unit tests with coverage report

@@ -88,6 +88,29 @@ type Contract struct {
 	// ComboLegs defines the legs for a combination/spread order.
 	// Only used when SecType is "COMBO".
 	ComboLegs []ComboLeg
+
+	// Description is IB's human-readable instrument description,
+	// populated on contracts reported back by IB (e.g. symbol samples).
+	Description string
+
+	// IssuerID identifies the bond issuer (server >= 176).
+	IssuerID string
+
+	// ComboLegsDescrip is IB's human-readable description of the combo
+	// legs, populated on orders reported back by IB.
+	ComboLegsDescrip string
+
+	// DeltaNeutralContract describes the hedge contract attached to a
+	// delta-neutral combo order. Nil when not present.
+	DeltaNeutralContract *DeltaNeutralContract
+}
+
+// DeltaNeutralContract is the underlying hedge component of a
+// delta-neutral order.
+type DeltaNeutralContract struct {
+	ConID int
+	Delta float64
+	Price float64
 }
 
 // ComboLeg defines one leg of a combination/spread contract.

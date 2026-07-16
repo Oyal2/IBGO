@@ -106,7 +106,7 @@ func collectPositions(ctx context.Context, c *client.Client) []position {
 				SecType:  pos.SecType,
 				Exchange: pos.Exchange,
 				Currency: pos.Currency,
-				Quantity: pos.Quantity,
+				Quantity: pos.Quantity.Float64(),
 				AvgCost:  pos.AvgCost,
 			})
 

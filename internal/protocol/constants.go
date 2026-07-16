@@ -5,7 +5,93 @@ package protocol
 // Supported client version range for the v100+ handshake.
 const (
 	MinClientVer = 100
-	MaxClientVer = 176 // TWS API v10.19+
+	MaxClientVer = 223 // TWS API v10.45.1 (MIN_SERVER_VER_HEDGE_MAX_SIZE)
+)
+
+// Server-version feature gates. Values match the official API's
+// MIN_SERVER_VER_* constants (source/pythonclient/ibapi/server_versions.py).
+// Gates at or below MinClientVer (100) are always satisfied and are not
+// listed; encoders emit those fields unconditionally.
+const (
+	MinServerVerFractionalPositions            = 101
+	MinServerVerPeggedToBenchmark              = 102
+	MinServerVerModelsSupport                  = 103
+	MinServerVerExtOperator                    = 105
+	MinServerVerSoftDollarTier                 = 106
+	MinServerVerReqFamilyCodes                 = 107
+	MinServerVerMdSizeMultiplier               = 110
+	MinServerVerCashQty                        = 111
+	MinServerVerReqMktDepthExchanges           = 112
+	MinServerVerReqSmartComponents             = 114
+	MinServerVerAggGroup                       = 121
+	MinServerVerServiceDataType                = 120
+	MinServerVerUnderlyingInfo                 = 122
+	MinServerVerMarketRules                    = 126
+	MinServerVerNewsQueryOrigins               = 128
+	MinServerVerUnrealizedPnL                  = 129
+	MinServerVerHistoricalTicks                = 130
+	MinServerVerRealExpirationDate             = 134
+	MinServerVerRealizedPnL                    = 135
+	MinServerVerTickByTick                     = 137
+	MinServerVerTickByTickIgnoreSize           = 140
+	MinServerVerDecisionMaker                  = 138
+	MinServerVerMifidExecution                 = 139
+	MinServerVerAutoPriceForHedge              = 141
+	MinServerVerWhatIfExtFields                = 142
+	MinServerVerScannerGenericOpts             = 143
+	MinServerVerOrderContainer                 = 145
+	MinServerVerSmartDepth                     = 146
+	MinServerVerDPegOrders                     = 148
+	MinServerVerMktDepthPrimExchange           = 149
+	MinServerVerPriceMgmtAlgo                  = 151
+	MinServerVerStockType                      = 152
+	MinServerVerPriceBasedVolatility           = 156
+	MinServerVerReplaceFAEnd                   = 157
+	MinServerVerDuration                       = 158
+	MinServerVerPostToAts                      = 160
+	MinServerVerAutoCancelParent               = 162
+	MinServerVerFractionalSizeSupport          = 163
+	MinServerVerSizeRules                      = 164
+	MinServerVerAdvancedOrderReject            = 166
+	MinServerVerManualOrderTime                = 169
+	MinServerVerPegBestPegMidOffsets           = 170
+	MinServerVerWshEventDataFilters            = 171
+	MinServerVerWshEventDataFiltersDate        = 173
+	MinServerVerBondIssuerID                   = 176
+	MinServerVerFAProfileDesupport             = 177
+	MinServerVerPendingPriceRevision           = 178
+	MinServerVerFundDataFields                 = 179
+	MinServerVerManualOrderTimeExerciseOptions = 180
+	MinServerVerLastTradeDate                  = 182
+	MinServerVerCustomerAccount                = 183
+	MinServerVerProfessionalCustomer           = 184
+	MinServerVerBondAccruedInterest            = 185
+	MinServerVerIneligibilityReasons           = 186
+	MinServerVerRfqFields                      = 187
+	MinServerVerBondTradingHours               = 188
+	MinServerVerIncludeOvernight               = 189
+	MinServerVerUndoRfqFields                  = 190
+	// MinServerVerPermIDAsLong (191) is a no-op for IBGO: the wire format
+	// (a NUL-delimited ASCII decimal string) never depended on the source
+	// client's declared field width, and Go's int is already 64-bit on all
+	// supported build targets. No gate is needed.
+	MinServerVerCmeTaggingFields             = 192
+	MinServerVerCmeTaggingInOpenOrd          = 193
+	MinServerVerErrorTime                    = 194
+	MinServerVerFullOrderPreview             = 195
+	MinServerVerHistoricalDataEnd            = 196
+	MinServerVerCurrentTimeInMillis          = 197
+	MinServerVerSubmitter                    = 198
+	MinServerVerImbalanceOnly                = 199
+	MinServerVerParametrizedDaysOfExecutions = 200
+)
+
+// Wire literals for IB's "unset" sentinels. The official clients emit
+// some unset numeric fields verbatim (str(UNSET_DOUBLE)/str(UNSET_INTEGER))
+// rather than as empty fields; these match Python's formatting exactly.
+const (
+	UnsetDoubleStr = "1.7976931348623157e+308"
+	UnsetIntStr    = "2147483647"
 )
 
 // Outgoing message type IDs (client → TWS/Gateway).
@@ -90,6 +176,9 @@ const (
 	MsgReqWshEventData            = 102
 	MsgCancelWshEventData         = 103
 	MsgReqUserInfo                = 104
+	MsgReqCurrentTimeInMillis     = 105
+	MsgReqConfig                  = 108
+	MsgUpdateConfig               = 109
 )
 
 // Incoming message type IDs (TWS/Gateway → client).
@@ -176,6 +265,10 @@ const (
 	InWshEventData            = 105
 	InHistoricalSchedule      = 106
 	InUserInfo                = 107
+	InHistoricalDataEnd       = 108
+	InCurrentTimeInMillis     = 109
+	InConfigResponse          = 110
+	InUpdateConfigResponse    = 111
 )
 
 // NUL is the field delimiter in the TWS wire protocol.

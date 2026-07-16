@@ -10,7 +10,7 @@ func TestMarket(t *testing.T) {
 	o := Market("BUY", 100)
 
 	assertEqual(t, "Action", o.Action, "BUY")
-	assertFloat(t, "TotalQuantity", o.TotalQuantity, 100)
+	assertFloat(t, "TotalQuantity", o.TotalQuantity.Float64(), 100)
 	assertEqual(t, "OrderType", o.OrderType, "MKT")
 	assertEqual(t, "Tif", o.Tif, "DAY")
 	assertBool(t, "Transmit", o.Transmit, true)
@@ -21,14 +21,14 @@ func TestMarket(t *testing.T) {
 func TestMarket_Sell(t *testing.T) {
 	o := Market("SELL", 50)
 	assertEqual(t, "Action", o.Action, "SELL")
-	assertFloat(t, "TotalQuantity", o.TotalQuantity, 50)
+	assertFloat(t, "TotalQuantity", o.TotalQuantity.Float64(), 50)
 }
 
 func TestLimit(t *testing.T) {
 	o := Limit("BUY", 100, 150.50)
 
 	assertEqual(t, "Action", o.Action, "BUY")
-	assertFloat(t, "TotalQuantity", o.TotalQuantity, 100)
+	assertFloat(t, "TotalQuantity", o.TotalQuantity.Float64(), 100)
 	assertEqual(t, "OrderType", o.OrderType, "LMT")
 	assertFloat(t, "LmtPrice", o.LmtPrice, 150.50)
 	assertEqual(t, "Tif", o.Tif, "DAY")
@@ -39,7 +39,7 @@ func TestStop(t *testing.T) {
 	o := Stop("SELL", 100, 140.00)
 
 	assertEqual(t, "Action", o.Action, "SELL")
-	assertFloat(t, "TotalQuantity", o.TotalQuantity, 100)
+	assertFloat(t, "TotalQuantity", o.TotalQuantity.Float64(), 100)
 	assertEqual(t, "OrderType", o.OrderType, "STP")
 	assertFloat(t, "AuxPrice", o.AuxPrice, 140.00)
 	assertFloat(t, "LmtPrice", o.LmtPrice, 0)
@@ -265,7 +265,7 @@ func TestBracket_Buy(t *testing.T) {
 	// Parent.
 	assertInt(t, "parent.OrderID", parent.OrderID, 100)
 	assertEqual(t, "parent.Action", parent.Action, "BUY")
-	assertFloat(t, "parent.TotalQuantity", parent.TotalQuantity, 100)
+	assertFloat(t, "parent.TotalQuantity", parent.TotalQuantity.Float64(), 100)
 	assertEqual(t, "parent.OrderType", parent.OrderType, "LMT")
 	assertFloat(t, "parent.LmtPrice", parent.LmtPrice, 150)
 	assertBool(t, "parent.Transmit", parent.Transmit, false)
@@ -275,7 +275,7 @@ func TestBracket_Buy(t *testing.T) {
 	assertInt(t, "tp.OrderID", tp.OrderID, 101)
 	assertInt(t, "tp.ParentID", tp.ParentID, 100)
 	assertEqual(t, "tp.Action", tp.Action, "SELL")
-	assertFloat(t, "tp.TotalQuantity", tp.TotalQuantity, 100)
+	assertFloat(t, "tp.TotalQuantity", tp.TotalQuantity.Float64(), 100)
 	assertEqual(t, "tp.OrderType", tp.OrderType, "LMT")
 	assertFloat(t, "tp.LmtPrice", tp.LmtPrice, 160)
 	assertBool(t, "tp.Transmit", tp.Transmit, false)
@@ -284,7 +284,7 @@ func TestBracket_Buy(t *testing.T) {
 	assertInt(t, "sl.OrderID", sl.OrderID, 102)
 	assertInt(t, "sl.ParentID", sl.ParentID, 100)
 	assertEqual(t, "sl.Action", sl.Action, "SELL")
-	assertFloat(t, "sl.TotalQuantity", sl.TotalQuantity, 100)
+	assertFloat(t, "sl.TotalQuantity", sl.TotalQuantity.Float64(), 100)
 	assertEqual(t, "sl.OrderType", sl.OrderType, "STP")
 	assertFloat(t, "sl.AuxPrice", sl.AuxPrice, 140)
 	assertBool(t, "sl.Transmit", sl.Transmit, true) // Last order transmits.

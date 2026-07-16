@@ -49,6 +49,10 @@ type IBError struct {
 	Message   string        // Human-readable message from IB.
 	Severity  ErrorSeverity // Classified severity level.
 	Timestamp time.Time
+
+	// ErrorTime is the server-reported time of the error, populated only
+	// for server >= 194 (ERROR_TIME). Zero value otherwise.
+	ErrorTime time.Time
 }
 
 // ClassifyError determines the ErrorSeverity for a given IB error code.

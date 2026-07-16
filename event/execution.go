@@ -1,6 +1,10 @@
 package event
 
-import "time"
+import (
+	"time"
+
+	"github.com/Oyal2/IBGO/decimal"
+)
 
 // Execution represents a single fill (execution) for an order.
 // Delivered when an order fills fully or partially.
@@ -12,15 +16,23 @@ type Execution struct {
 	Account       string
 	Exchange      string
 	Side          string // "BOT" or "SLD"
-	Shares        float64
+	Shares        decimal.Decimal
 	Price         float64
 	PermID        int
 	ClientID      int
 	Liquidation   int
-	CumQty        float64
+	CumQty        decimal.Decimal
 	AvgPrice      float64
 	OrderRef      string
 	LastLiquidity int
+
+	// PendingPriceRevision is true when this execution's price is subject
+	// to revision. Populated only for server >= 178 (PENDING_PRICE_REVISION).
+	PendingPriceRevision bool
+
+	// Submitter identifies who submitted the order. Populated only for
+	// server >= 198 (SUBMITTER).
+	Submitter string
 
 	// Contract identification.
 	ConID    int

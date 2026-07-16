@@ -57,11 +57,9 @@ func main() {
 		WithTif("DAY").
 		WithOrderRef("ibgo-example")
 
-	fmt.Printf("placing order: BUY %g %s @ $%.2f LMT\n", o.TotalQuantity, *symbol, o.LmtPrice)
+	fmt.Printf("placing order: BUY %s %s @ $%.2f LMT\n", o.TotalQuantity, *symbol, o.LmtPrice)
 
-	orderID, err := c.PlaceOrder(ctx, 0, con,
-		o.Action, o.TotalQuantity, o.OrderType,
-		o.LmtPrice, o.AuxPrice, o.Tif, o.Transmit)
+	orderID, err := c.PlaceOrder(ctx, 0, con, o)
 	if err != nil {
 		log.Fatalf("PlaceOrder: %v", err)
 	}
@@ -95,7 +93,7 @@ func main() {
 			}
 
 			state := order.ParseState(evt.Status)
-			fmt.Printf("  [%s] status=%s filled=%g remaining=%g avgPrice=%.2f\n",
+			fmt.Printf("  [%s] status=%s filled=%s remaining=%s avgPrice=%.2f\n",
 				evt.Type, evt.Status, evt.Filled, evt.Remaining, evt.AvgFillPrice)
 
 			// Exit on terminal state.

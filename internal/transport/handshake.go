@@ -26,8 +26,12 @@ import (
 // to complete the connection. IB Gateway then responds with managedAccounts
 // and nextValidId, but those are handled by the dispatcher — not here.
 //
+// connectOptions, when non-empty, is appended to the version range with a
+// space separator (e.g. "v100..176 +PACEAPI"), and optionalCapabilities is
+// forwarded in the startAPI message — both mirroring the official client.
+//
 // Returns the negotiated server version and the connection time string.
-func performHandshake(ctx context.Context, conn net.Conn, clientID int) (int, string, error) {
+func performHandshake(ctx context.Context, conn net.Conn, clientID int, connectOptions, optionalCapabilities string) (int, string, error) {
 	// Apply context deadline to the socket for the entire handshake.
 	if deadline, ok := ctx.Deadline(); ok {
 		err := conn.SetDeadline(deadline)
@@ -56,6 +60,9 @@ func performHandshake(ctx context.Context, conn net.Conn, clientID int) (int, st
 	// Format: length-prefixed string "v{min}..{max}"
 	// Example: "v100..176"
 	versionRange := fmt.Sprintf("v%d..%d", protocol.MinClientVer, protocol.MaxClientVer)
+	if connectOptions != "" {
+		versionRange += " " + connectOptions
+	}
 	if err := writeFramed(conn, []byte(versionRange)); err != nil {
 		return 0, "", fmt.Errorf("write version range: %w", err)
 	}
@@ -83,7 +90,7 @@ func performHandshake(ctx context.Context, conn net.Conn, clientID int) (int, st
 	//
 	// This tells IB Gateway which clientID we're connecting as.
 	// After this, IB sends managedAccounts and nextValidId.
-	if err := sendStartAPI(conn, clientID); err != nil {
+	if err := sendStartAPI(conn, serverVer, clientID, optionalCapabilities); err != nil {
 		return 0, "", fmt.Errorf("send startAPI: %w", err)
 	}
 
@@ -92,18 +99,34 @@ func performHandshake(ctx context.Context, conn net.Conn, clientID int) (int, st
 
 // sendStartAPI sends the startAPI message to IB Gateway/TWS.
 //
-// Wire format (framed):
+// At/above MIN_SERVER_VER_PROTOBUF_REST_MESSAGES_3 (213) this is protobuf-
+// encoded (client_utils.createStartApiRequestProto / client.py startApi's
+// inline `if self.useProtoBuf(OUT.START_API):` check — unlike every other
+// protobuf-gated message, startApi carries no reqId field). FrameProto
+// already produces a complete length-prefixed frame identical in shape to
+// writeFramed's output, so the protobuf branch writes it directly.
+//
+// Legacy wire format (framed):
 //
 //	field[0] = MsgStartAPI (71)
 //	field[1] = version (2)
 //	field[2] = clientID
-//	field[3] = optionalCapabilities (empty string)
-func sendStartAPI(conn net.Conn, clientID int) error {
+//	field[3] = optionalCapabilities
+func sendStartAPI(conn net.Conn, serverVersion, clientID int, optionalCapabilities string) error {
+	if serverVersion >= protocol.MinServerVerProtobufRestMessages3 {
+		frame, err := protocol.EncodeStartApiProto(clientID, optionalCapabilities)
+		if err != nil {
+			return err
+		}
+		_, err = conn.Write(frame)
+		return err
+	}
+
 	e := protocol.NewEncoder()
 	e.Int(protocol.MsgStartAPI)
 	e.Int(2) // startAPI version
 	e.Int(clientID)
-	e.String("") // optionalCapabilities
+	e.String(optionalCapabilities)
 
 	return writeFramed(conn, e.Bytes())
 }

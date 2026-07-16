@@ -1,5 +1,7 @@
 package order
 
+import "github.com/Oyal2/IBGO/decimal"
+
 // Builder functions construct Order values with sensible defaults
 // for each order type. Every builder returns a fully usable Order
 // that can be passed to client.PlaceOrder along with a Contract.
@@ -21,7 +23,7 @@ package order
 func Market(action string, quantity float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "MKT",
 		Tif:           "DAY",
 		Transmit:      true,
@@ -35,7 +37,7 @@ func Market(action string, quantity float64) Order {
 func Limit(action string, quantity float64, lmtPrice float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "LMT",
 		LmtPrice:      lmtPrice,
 		Tif:           "DAY",
@@ -50,7 +52,7 @@ func Limit(action string, quantity float64, lmtPrice float64) Order {
 func Stop(action string, quantity float64, stopPrice float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "STP",
 		AuxPrice:      stopPrice,
 		Tif:           "DAY",
@@ -65,7 +67,7 @@ func Stop(action string, quantity float64, stopPrice float64) Order {
 func StopLimit(action string, quantity float64, stopPrice, lmtPrice float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "STP LMT",
 		AuxPrice:      stopPrice,
 		LmtPrice:      lmtPrice,
@@ -81,7 +83,7 @@ func StopLimit(action string, quantity float64, stopPrice, lmtPrice float64) Ord
 func TrailingStop(action string, quantity float64, trailAmount float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "TRAIL",
 		AuxPrice:      trailAmount,
 		Tif:           "DAY",
@@ -96,7 +98,7 @@ func TrailingStop(action string, quantity float64, trailAmount float64) Order {
 func TrailingStopPercent(action string, quantity float64, trailPercent float64) Order {
 	return Order{
 		Action:          action,
-		TotalQuantity:   quantity,
+		TotalQuantity:   decimal.New(quantity),
 		OrderType:       "TRAIL",
 		TrailingPercent: trailPercent,
 		Tif:             "DAY",
@@ -113,7 +115,7 @@ func TrailingStopLimit(action string, quantity float64,
 	trailAmount, lmtOffset, trailStopPrice float64) Order {
 	return Order{
 		Action:         action,
-		TotalQuantity:  quantity,
+		TotalQuantity:  decimal.New(quantity),
 		OrderType:      "TRAIL LIMIT",
 		AuxPrice:       trailAmount,
 		LmtPrice:       lmtOffset,
@@ -130,7 +132,7 @@ func TrailingStopLimit(action string, quantity float64,
 func MarketOnClose(action string, quantity float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "MOC",
 		Tif:           "DAY",
 		Transmit:      true,
@@ -144,7 +146,7 @@ func MarketOnClose(action string, quantity float64) Order {
 func LimitOnClose(action string, quantity float64, lmtPrice float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "LOC",
 		LmtPrice:      lmtPrice,
 		Tif:           "DAY",
@@ -159,7 +161,7 @@ func LimitOnClose(action string, quantity float64, lmtPrice float64) Order {
 func MarketIfTouched(action string, quantity float64, triggerPrice float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "MIT",
 		AuxPrice:      triggerPrice,
 		Tif:           "DAY",
@@ -175,7 +177,7 @@ func LimitIfTouched(action string, quantity float64,
 	triggerPrice, lmtPrice float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "LIT",
 		AuxPrice:      triggerPrice,
 		LmtPrice:      lmtPrice,
@@ -191,7 +193,7 @@ func LimitIfTouched(action string, quantity float64,
 func MidPrice(action string, quantity float64, lmtPrice float64) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "MIDPRICE",
 		LmtPrice:      lmtPrice,
 		Tif:           "DAY",
@@ -208,7 +210,7 @@ func MidPrice(action string, quantity float64, lmtPrice float64) Order {
 func Adaptive(action string, quantity float64, priority string) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "MKT",
 		Tif:           "DAY",
 		Transmit:      true,
@@ -226,7 +228,7 @@ func AdaptiveLimit(action string, quantity float64,
 	lmtPrice float64, priority string) Order {
 	return Order{
 		Action:        action,
-		TotalQuantity: quantity,
+		TotalQuantity: decimal.New(quantity),
 		OrderType:     "LMT",
 		LmtPrice:      lmtPrice,
 		Tif:           "DAY",

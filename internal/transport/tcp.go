@@ -32,6 +32,11 @@ type TCP struct {
 	clientID int
 	logger   *slog.Logger
 
+	// connectOptions is appended to the handshake version range;
+	// optionalCapabilities is forwarded in startAPI. Both usually empty.
+	connectOptions       string
+	optionalCapabilities string
+
 	conn net.Conn
 
 	// Incoming messages after deframing (read goroutine → dispatcher).
@@ -49,21 +54,27 @@ type TCP struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	closeOnce sync.Once
+	closeOnce         sync.Once
+	closeIncomingOnce sync.Once
 }
 
-// NewTCP creates a new TCP transport. Call Connect() to establish the connection.
-func NewTCP(host string, port, clientID int, logger *slog.Logger) *TCP {
+// NewTCP creates a new TCP transport. Call Connect() to establish the
+// connection. connectOptions and optionalCapabilities are the handshake
+// extensibility hooks of the official client; pass "" for both unless IB
+// has assigned you specific values.
+func NewTCP(host string, port, clientID int, connectOptions, optionalCapabilities string, logger *slog.Logger) *TCP {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &TCP{
-		host:     host,
-		port:     port,
-		clientID: clientID,
-		logger:   logger,
-		incoming: make(chan []byte, _msgBufSize),
-		outgoing: make(chan []byte, _writeBufSize),
-		ctx:      ctx,
-		cancel:   cancel,
+		host:                 host,
+		port:                 port,
+		clientID:             clientID,
+		connectOptions:       connectOptions,
+		optionalCapabilities: optionalCapabilities,
+		logger:               logger,
+		incoming:             make(chan []byte, _msgBufSize),
+		outgoing:             make(chan []byte, _writeBufSize),
+		ctx:                  ctx,
+		cancel:               cancel,
 	}
 }
 
@@ -85,7 +96,7 @@ func (t *TCP) Connect(ctx context.Context) error {
 	t.logger.Debug("tcp connected", "addr", addr)
 
 	// Perform the v100+ handshake.
-	serverVer, connTime, err := performHandshake(ctx, conn, t.clientID)
+	serverVer, connTime, err := performHandshake(ctx, conn, t.clientID, t.connectOptions, t.optionalCapabilities)
 	if err != nil {
 		err = conn.Close()
 		if err != nil {
@@ -148,9 +159,18 @@ func (t *TCP) Close() error {
 			err = t.conn.Close()
 		}
 		t.wg.Wait()
-		close(t.incoming)
+		t.closeIncomingChan()
 	})
 	return err
+}
+
+// closeIncomingChan closes the incoming channel exactly once.
+// Called from both readLoop (on unexpected disconnect) and Close (on
+// intentional shutdown). The sync.Once prevents a double-close panic.
+func (t *TCP) closeIncomingChan() {
+	t.closeIncomingOnce.Do(func() {
+		close(t.incoming)
+	})
 }
 
 // ---------------------------------------------------------------------------
@@ -167,6 +187,11 @@ func (t *TCP) Close() error {
 func (t *TCP) readLoop() {
 	defer t.wg.Done()
 	defer t.logger.Debug("read loop exited")
+	// Always close incoming when readLoop exits. This signals the dispatch
+	// loop (via ok=false) that the connection is gone, even when Close() has
+	// not been called yet (e.g. the server sent EOF unexpectedly).
+	// closeIncomingChan uses sync.Once so Close() calling it again is a no-op.
+	defer t.closeIncomingChan()
 
 	header := make([]byte, 4)
 

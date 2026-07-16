@@ -1,6 +1,10 @@
 package event
 
-import "time"
+import (
+	"time"
+
+	"github.com/Oyal2/IBGO/twsconfig"
+)
 
 // ConnState represents the current state of the client connection.
 type ConnState int
@@ -70,6 +74,33 @@ const (
 
 	// SystemTypeMarketDataType fires in response to a reqMarketDataType request.
 	SystemTypeMarketDataType
+
+	// SystemTypeRerouteMktData fires when IB instructs the client to
+	// re-request market data for a derivative directly from the
+	// underlying's exchange (ConID/Exchange fields identify it).
+	SystemTypeRerouteMktData
+
+	// SystemTypeRerouteMktDepth is the market-depth variant of
+	// SystemTypeRerouteMktData.
+	SystemTypeRerouteMktDepth
+
+	// SystemTypeUserInfo fires in response to a ReqUserInfo request.
+	// Message carries the account's white-branding ID.
+	SystemTypeUserInfo
+
+	// SystemTypeDeltaNeutralValidation fires when TWS confirms the delta
+	// neutral contract attached to an order. ReqID and ConID identify
+	// the order/contract; Message reports the delta and price IB
+	// computed, formatted as "delta=%g price=%g".
+	SystemTypeDeltaNeutralValidation
+
+	// SystemTypeConfig fires in response to a ReqConfig request.
+	// Config carries the current TWS/Gateway configuration.
+	SystemTypeConfig
+
+	// SystemTypeConfigUpdate fires in response to an UpdateConfig request.
+	// ConfigUpdate carries the result (status/errors/warnings).
+	SystemTypeConfigUpdate
 )
 
 // String returns a human-readable representation of the SystemType.
@@ -85,6 +116,20 @@ func (t SystemType) String() string {
 		return "reconnecting"
 	case SystemTypeServerTime:
 		return "server_time"
+	case SystemTypeMarketDataType:
+		return "market_data_type"
+	case SystemTypeRerouteMktData:
+		return "reroute_mkt_data"
+	case SystemTypeRerouteMktDepth:
+		return "reroute_mkt_depth"
+	case SystemTypeUserInfo:
+		return "user_info"
+	case SystemTypeDeltaNeutralValidation:
+		return "delta_neutral_validation"
+	case SystemTypeConfig:
+		return "config"
+	case SystemTypeConfigUpdate:
+		return "config_update"
 	default:
 		return "unknown"
 	}
@@ -98,5 +143,19 @@ type System struct {
 	NextOrderID    int
 	ReqID          int
 	MarketDataType int
-	Timestamp      time.Time
+
+	// Reroute fields (SystemTypeRerouteMktData/RerouteMktDepth): the
+	// underlying contract to re-request directly.
+	ConID    int
+	Exchange string
+
+	// Config (SystemTypeConfig) carries the response to a ReqConfig
+	// request.
+	Config *twsconfig.Settings
+
+	// ConfigUpdate (SystemTypeConfigUpdate) carries the response to an
+	// UpdateConfig request.
+	ConfigUpdate *twsconfig.UpdateResult
+
+	Timestamp time.Time
 }

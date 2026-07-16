@@ -93,7 +93,7 @@ func main() {
 	}
 
 	for _, b := range ohlcvs {
-		_, err = fmt.Fprintf(w, "%s\t%.2f\t%.2f\t%.2f\t%.2f\t%.0f\t%.2f\t%d\n",
+		_, err = fmt.Fprintf(w, "%s\t%.2f\t%.2f\t%.2f\t%.2f\t%s\t%s\t%d\n",
 			b.Date, b.Open, b.High, b.Low, b.Close, b.Volume, b.WAP, b.Count)
 		if err != nil {
 			log.Fatalf("write row: %v", err)
