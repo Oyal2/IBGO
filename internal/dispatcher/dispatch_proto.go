@@ -28,6 +28,8 @@ import (
 // layout as the legacy handler. This is the template for every later tier.
 func (md *MessageDispatcher) dispatchProtoBuf(msgType int, body []byte) {
 	switch msgType {
+	case protocol.InErrMsg:
+		md.handleErrMsgProto(body)
 	case protocol.InTickPrice:
 		md.handleTickPriceProto(body)
 	case protocol.InTickSize:

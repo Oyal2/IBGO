@@ -1,6 +1,7 @@
 package dispatcher
 
 import (
+	"context"
 	"time"
 
 	"google.golang.org/protobuf/proto"
@@ -200,4 +201,45 @@ func decodeDepthMarketDataDescriptionProto(dp *protopb.DepthMarketDataDescriptio
 		desc.AggGroup = int(dp.GetAggGroup())
 	}
 	return desc
+}
+
+// handleErrMsgProto mirrors decoder.py processErrorMsgProtoBuf (IN 4,
+// ERR_MSG). The server protobuf-encodes errors from MIN_SERVER_VER_PROTOBUF
+// (201), so without this case every error at those tiers, including the
+// market-data entitlement codes, was dropped by dispatchProtoBuf's default arm
+// and never reached the Errors channel.
+//
+// Absent fields take the official defaults (id and errorCode 0, empty
+// message). errorTime is left zero when absent rather than set to the epoch.
+func (md *MessageDispatcher) handleErrMsgProto(body []byte) {
+	var msg protopb.ErrorMessage
+	if err := proto.Unmarshal(body, &msg); err != nil {
+		md.logger.Debug("failed to unmarshal ErrorMessage proto", "err", err)
+		return
+	}
+
+	reqID := int(msg.GetId())
+	code := int(msg.GetErrorCode())
+	text := msg.GetErrorMsg()
+
+	var errorTime time.Time
+	if msg.ErrorTime != nil {
+		errorTime = time.UnixMilli(msg.GetErrorTime())
+	}
+
+	severity := event.ClassifyError(code)
+
+	md.logger.Log(context.Background(),
+		severityToLevel(severity), "ib error",
+		"req_id", reqID,
+		"code", code,
+		"message", text,
+		"severity", severity,
+	)
+
+	send(md.ctx, md.ch.Errors, event.IBError{
+		ReqID: reqID, Code: code, Message: text, Severity: severity,
+		ErrorTime: errorTime,
+		Timestamp: time.Now(),
+	})
 }

@@ -231,3 +231,65 @@ func TestDispatchProto_MktDepthExchanges(t *testing.T) {
 		t.Fatal("timeout waiting for mktDepthExchanges event")
 	}
 }
+
+// TestDispatchProto_ErrMsg decodes a protobuf ErrorMessage (IN 4) and asserts
+// it reaches the Errors channel with its reqId, code, text and server time.
+// Before this decoder existed the message fell to dispatchProtoBuf's default
+// arm, so at protobuf tiers no error of any kind was ever delivered.
+func TestDispatchProto_ErrMsg(t *testing.T) {
+	ch, _ := testChannelsProtoSession()
+	errs := make(chan event.IBError, 4)
+	ch.Errors = errs
+	d := NewMessageDispatcher(context.Background(), ch, protocol.MinServerVerProtobuf, testLogger(), Callbacks{})
+
+	const text = "Requested market data is not subscribed. Delayed market data is not enabled."
+	d.Dispatch(protoMsg(t, protocol.InErrMsg, &protopb.ErrorMessage{
+		Id:        proto.Int32(1001),
+		ErrorTime: proto.Int64(1790000000123),
+		ErrorCode: proto.Int32(10168),
+		ErrorMsg:  proto.String(text),
+	}))
+
+	select {
+	case evt := <-errs:
+		if evt.ReqID != 1001 || evt.Code != 10168 || evt.Message != text {
+			t.Errorf("error event = %+v", evt)
+		}
+		if !evt.ErrorTime.Equal(time.UnixMilli(1790000000123)) {
+			t.Errorf("ErrorTime = %v, want %v", evt.ErrorTime, time.UnixMilli(1790000000123))
+		}
+		if evt.Severity != event.ClassifyError(10168) {
+			t.Errorf("Severity = %v, want %v", evt.Severity, event.ClassifyError(10168))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timeout waiting for error event")
+	}
+}
+
+// TestDispatchProto_ErrMsg_ConnectionLevel covers a farm-status notice, which
+// IB sends with id -1, and an absent errorTime, which must stay zero rather
+// than decode as the epoch.
+func TestDispatchProto_ErrMsg_ConnectionLevel(t *testing.T) {
+	ch, _ := testChannelsProtoSession()
+	errs := make(chan event.IBError, 4)
+	ch.Errors = errs
+	d := NewMessageDispatcher(context.Background(), ch, protocol.MinServerVerProtobuf, testLogger(), Callbacks{})
+
+	d.Dispatch(protoMsg(t, protocol.InErrMsg, &protopb.ErrorMessage{
+		Id:        proto.Int32(-1),
+		ErrorCode: proto.Int32(2104),
+		ErrorMsg:  proto.String("Market data farm connection is OK:usfarm"),
+	}))
+
+	select {
+	case evt := <-errs:
+		if evt.ReqID != -1 || evt.Code != 2104 || evt.Severity != event.ErrorSeverityInfo {
+			t.Errorf("error event = %+v", evt)
+		}
+		if !evt.ErrorTime.IsZero() {
+			t.Errorf("ErrorTime = %v, want zero when absent", evt.ErrorTime)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timeout waiting for error event")
+	}
+}
