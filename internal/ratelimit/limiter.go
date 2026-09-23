@@ -18,8 +18,8 @@ import (
 // a token by calling Wait, which blocks until a token is available
 // or the provided context is cancelled.
 //
-// The bucket capacity equals the rate, allowing short bursts up to
-// the full rate while enforcing a sustained average.
+// The bucket capacity is a tenth of the rate (see burstFor), so no one-second
+// window can carry much more than the rate itself.
 type TokenBucketLimiter struct {
 	tokens chan bool
 	done   chan bool
@@ -27,7 +27,7 @@ type TokenBucketLimiter struct {
 }
 
 // New creates a TokenBucketLimiter that allows rate messages per second.
-// The bucket is pre-filled to capacity, allowing an initial burst.
+// The bucket is pre-filled to capacity, allowing a small initial burst.
 // A background goroutine refills the bucket at the specified rate.
 //
 // Call Close when the limiter is no longer needed to stop the
@@ -37,18 +37,34 @@ func NewTokenBucketLimiter(rate int) *TokenBucketLimiter {
 		rate = 1
 	}
 
+	capacity := burstFor(rate)
 	l := &TokenBucketLimiter{
-		tokens: make(chan bool, rate),
+		tokens: make(chan bool, capacity),
 		done:   make(chan bool),
 	}
 
 	// Pre-fill the bucket to capacity.
-	for i := 0; i < rate; i++ {
+	for range capacity {
 		l.tokens <- true
 	}
 
 	go l.refill(rate)
 	return l
+}
+
+// burstFor returns the bucket capacity for a rate.
+//
+// A bucket sized to the full rate and pre-filled lets a whole second's worth
+// of messages out at once and then keeps refilling, so a single one-second
+// window could carry close to twice the rate: at the default 45/s, roughly 90
+// messages, against IB's hard 50 per second. A re-subscribe sweep over held
+// market-data lines is exactly that shape of burst. At a tenth of the rate the
+// worst window is rate + rate/10, 49 at the default.
+func burstFor(rate int) int {
+	if b := rate / 10; b > 1 {
+		return b
+	}
+	return 1
 }
 
 // Wait blocks until a token is available or ctx is cancelled.

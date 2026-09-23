@@ -724,6 +724,7 @@ func (c *Client) dispatchLoop() {
 
 	c.mu.RLock()
 	tp := c.transport
+	lim := c.limiter
 	disp := c.dispatcher
 	c.mu.RUnlock()
 
@@ -752,6 +753,21 @@ func (c *Client) dispatchLoop() {
 			case data, ok := <-msgs:
 				if !ok {
 					// Transport closed the channel — connection lost.
+					//
+					// Release this connection's resources before recovery
+					// installs new ones. They were never closed on this path,
+					// so every lost connection leaked the transport's write
+					// goroutine and socket plus the limiter's refill goroutine.
+					// These are this loop's own tp and lim, captured above,
+					// never c.transport, which a reconnect may already have
+					// replaced. A caller-supplied limiter is reused across
+					// connections and so is left open.
+					if err := tp.Close(); err != nil {
+						c.logger.Debug("close lost transport", "error", err)
+					}
+					if lim != nil && c.opts.rateLimiter == nil {
+						lim.Close()
+					}
 					c.handleConnectionLost()
 					return
 				}

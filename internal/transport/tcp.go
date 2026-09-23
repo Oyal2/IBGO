@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -204,17 +205,9 @@ func (t *TCP) readLoop() {
 		}
 
 		// Read the 4-byte length prefix.
-		if err := t.setReadDeadline(); err != nil {
-			t.logger.Warn("set read deadline failed", "error", err)
-			return
-		}
-
-		if _, err := io.ReadFull(t.conn, header); err != nil {
+		if err := t.readFull(header); err != nil {
 			if t.ctx.Err() != nil {
 				return // Intentional close.
-			}
-			if isTimeout(err) {
-				continue // Read deadline expired, retry.
 			}
 			t.logger.Warn("read header failed", "error", err)
 			return
@@ -228,7 +221,7 @@ func (t *TCP) readLoop() {
 
 		// Read the payload.
 		payload := make([]byte, msgLen)
-		if _, err := io.ReadFull(t.conn, payload); err != nil {
+		if err := t.readFull(payload); err != nil {
 			if t.ctx.Err() != nil {
 				return
 			}
@@ -275,7 +268,15 @@ func (t *TCP) writeLoop() {
 				if t.ctx.Err() != nil {
 					return // Intentional close.
 				}
-				t.logger.Warn("write failed", "error", err)
+				// Tear the connection down rather than exit quietly. With only
+				// this goroutine gone, the socket stays open, readLoop keeps
+				// running, and every later Send blocks once the outgoing buffer
+				// fills, so the client never learns the connection is dead.
+				// Canceling and closing ends readLoop, which closes incoming
+				// and surfaces the loss the same way a read failure does.
+				t.logger.Warn("write failed; closing connection", "error", err)
+				t.cancel()
+				_ = t.conn.Close()
 				return
 			}
 		}
@@ -291,6 +292,39 @@ func (t *TCP) writeLoop() {
 // a healthy but idle connection would never check for cancellation.
 func (t *TCP) setReadDeadline() error {
 	return t.conn.SetReadDeadline(time.Now().Add(1 * time.Second))
+}
+
+// readFull fills buf from the socket, treating a read-deadline expiry as a
+// chance to check for cancellation rather than as a failure.
+//
+// It keeps the bytes already read across a timeout. io.ReadFull under a single
+// deadline did not: a timeout partway through a length prefix was retried from
+// scratch, discarding the bytes already consumed and desynchronising the
+// stream, and a payload still arriving when the one-second deadline expired
+// ended the connection. The official client likewise keeps a running buffer
+// across its per-recv timeouts (connection.py, reader.py).
+func (t *TCP) readFull(buf []byte) error {
+	n := 0
+	for n < len(buf) {
+		if err := t.ctx.Err(); err != nil {
+			return err
+		}
+		if err := t.setReadDeadline(); err != nil {
+			return fmt.Errorf("set read deadline: %w", err)
+		}
+		m, err := t.conn.Read(buf[n:])
+		n += m
+		if err != nil {
+			if isTimeout(err) {
+				continue
+			}
+			if errors.Is(err, io.EOF) && n > 0 && n < len(buf) {
+				return io.ErrUnexpectedEOF
+			}
+			return err
+		}
+	}
+	return nil
 }
 
 // isTimeout reports whether the error is a net timeout.

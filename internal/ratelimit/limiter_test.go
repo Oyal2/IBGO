@@ -11,9 +11,9 @@ func TestLimiter_InitialBurst(t *testing.T) {
 	l := NewTokenBucketLimiter(rate)
 	defer l.Close()
 
-	// Should be able to acquire `rate` tokens immediately (burst).
+	// Should be able to acquire the burst immediately.
 	ctx := context.Background()
-	for i := 0; i < rate; i++ {
+	for i := 0; i < burstFor(rate); i++ {
 		if err := l.Wait(ctx); err != nil {
 			t.Fatalf("burst token %d: %v", i, err)
 		}
@@ -21,11 +21,11 @@ func TestLimiter_InitialBurst(t *testing.T) {
 }
 
 func TestLimiter_TryAcquire(t *testing.T) {
-	l := NewTokenBucketLimiter(5)
+	l := NewTokenBucketLimiter(50)
 	defer l.Close()
 
 	// Drain all tokens.
-	for i := 0; i < 5; i++ {
+	for i := 0; i < burstFor(50); i++ {
 		if !l.TryAcquire() {
 			t.Fatalf("expected token %d to be available", i)
 		}
@@ -90,7 +90,7 @@ func TestLimiter_Refill(t *testing.T) {
 	ctx := context.Background()
 
 	// Drain all tokens.
-	for i := 0; i < 100; i++ {
+	for i := 0; i < burstFor(100); i++ {
 		err := l.Wait(ctx)
 		if err != nil {
 			t.Errorf("unexpected error from Wait after Close: %v", err)
@@ -114,7 +114,7 @@ func TestLimiter_SustainedRate(t *testing.T) {
 	ctx := context.Background()
 
 	// Drain initial burst.
-	for i := 0; i < rate; i++ {
+	for i := 0; i < burstFor(rate); i++ {
 		err := l.Wait(ctx)
 		if err != nil {
 			t.Errorf("unexpected error from Wait after Close: %v", err)
@@ -140,7 +140,7 @@ func TestLimiter_SustainedRate(t *testing.T) {
 }
 
 func TestLimiter_Available(t *testing.T) {
-	l := NewTokenBucketLimiter(10)
+	l := NewTokenBucketLimiter(100)
 	defer l.Close()
 
 	if got := l.Available(); got != 10 {
@@ -151,8 +151,8 @@ func TestLimiter_Available(t *testing.T) {
 	l.TryAcquire()
 	l.TryAcquire()
 
-	if got := l.Available(); got != 7 {
-		t.Errorf("after 3 acquires, available = %d, want 7", got)
+	if got := l.Available(); got > 8 {
+		t.Errorf("after 3 acquires, available = %d, want at most 8 (7 plus one possible refill)", got)
 	}
 }
 
@@ -200,5 +200,25 @@ func TestLimiter_NegativeRate(t *testing.T) {
 
 	if got := l.Available(); got != 1 {
 		t.Errorf("available = %d, want 1 (default for negative rate)", got)
+	}
+}
+
+// TestLimiter_NoWindowExceedsIBLimit pins the property the limiter exists for:
+// at the default rate, a caller sending as fast as it can gets no more than
+// IB's 50 messages through in the first second. With a full-rate pre-filled
+// bucket this was about 90.
+func TestLimiter_NoWindowExceedsIBLimit(t *testing.T) {
+	l := NewTokenBucketLimiter(45)
+	defer l.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+
+	sent := 0
+	for l.Wait(ctx) == nil {
+		sent++
+	}
+	if sent > 50 {
+		t.Errorf("sent %d messages in one second, IB allows 50", sent)
 	}
 }
