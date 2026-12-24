@@ -128,6 +128,12 @@ type Client struct {
 	// setNextOrderID, and reconnectLoop touch it from different goroutines.
 	orderIDReady chan bool
 
+	// connSeq numbers the installed connections, and lostSeq is the newest one
+	// known to be lost. waitForReady compares them so that a loss noticed before
+	// NextValidID is handled is not overwritten by Ready. Guarded by mu.
+	connSeq int
+	lostSeq int
+
 	// --- Lifecycle ---
 
 	ctx       context.Context    // Scoped to the client's lifetime.
@@ -136,8 +142,8 @@ type Client struct {
 	closeOnce sync.Once          // Ensures event channels close exactly once.
 
 	// mu guards the fields that reconnection swaps out: transport,
-	// dispatcher, limiter, serverVer, connTime, managedAccounts, and
-	// orderIDReady.
+	// dispatcher, limiter, serverVer, connTime, managedAccounts,
+	// orderIDReady, connSeq, and lostSeq.
 	mu sync.RWMutex
 }
 
@@ -268,6 +274,7 @@ func (c *Client) Connect(ctx context.Context) error {
 
 	c.mu.Lock()
 	c.transport = tp
+	c.connSeq++
 	c.serverVer = tp.ServerVersion()
 	c.connTime = tp.ConnectionTime()
 	c.mu.Unlock()
@@ -725,6 +732,7 @@ func (c *Client) dispatchLoop() {
 	c.mu.RLock()
 	tp := c.transport
 	disp := c.dispatcher
+	seq := c.connSeq
 	c.mu.RUnlock()
 
 	if tp == nil || disp == nil {
@@ -752,7 +760,7 @@ func (c *Client) dispatchLoop() {
 			case data, ok := <-msgs:
 				if !ok {
 					// Transport closed the channel — connection lost.
-					c.handleConnectionLost()
+					c.handleConnectionLost(seq)
 					return
 				}
 				q.Push(data)
@@ -775,11 +783,23 @@ func (c *Client) dispatchLoop() {
 // Internal: connection helpers
 // ---------------------------------------------------------------------------
 
-// waitForReady blocks until the first NextValidID is received on the
-// system channel, which indicates IB Gateway is fully ready.
+// waitForReady blocks until NextValidID arrives for the current connection,
+// which indicates IB Gateway is fully ready. It returns ErrNotConnected if
+// that connection has been lost in the meantime.
 func (c *Client) waitForReady(ctx context.Context) error {
+	c.mu.RLock()
+	gate, seq := c.orderIDReady, c.connSeq
+	c.mu.RUnlock()
+
 	select {
-	case <-c.orderIDGate():
+	case <-gate:
+		// Under the same lock as handleConnectionLost: either the loss is
+		// already recorded, or handleConnectionLost will see Ready and act.
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.lostSeq >= seq {
+			return fmt.Errorf("connection lost before ready: %w", ErrNotConnected)
+		}
 		c.setState(event.ConnStateReady)
 		return nil
 	case <-ctx.Done():
@@ -811,8 +831,8 @@ func (c *Client) ManagedAccounts() []string {
 
 // handleConnectionLost is called when the transport's message channel
 // closes unexpectedly. If auto-reconnect is enabled, it triggers
-// the reconnection loop.
-func (c *Client) handleConnectionLost() {
+// the reconnection loop. seq is the connSeq of the lost connection.
+func (c *Client) handleConnectionLost(seq int) {
 	// During Disconnect the transport also closes; that is not a lost
 	// connection, and spawning a reconnect loop would fight the shutdown.
 	select {
@@ -845,14 +865,19 @@ func (c *Client) handleConnectionLost() {
 		Timestamp: time.Now(),
 	})
 
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lostSeq = max(c.lostSeq, seq)
+
 	if !c.opts.autoReconnect {
 		c.setState(event.ConnStateDisconnected)
 		return
 	}
 
 	// A single reconnectLoop owns recovery. If one is already running
-	// (state Reconnecting), this loss came from a transport it abandoned;
-	// don't spawn a second loop.
+	// (state Reconnecting), this loss came from a transport it abandoned or
+	// is still bringing up; lostSeq tells it about the latter. Don't spawn a
+	// second loop.
 	if c.State() == event.ConnStateReconnecting {
 		return
 	}
@@ -945,6 +970,7 @@ func (c *Client) finishReconnect(tp transport.Transporter, attempt int) error {
 
 	c.mu.Lock()
 	c.transport = tp
+	c.connSeq++
 	c.serverVer = tp.ServerVersion()
 	c.connTime = tp.ConnectionTime()
 	c.limiter = lim
@@ -1062,14 +1088,6 @@ func (c *Client) setNextOrderID(id int) {
 	default:
 		close(c.orderIDReady)
 	}
-}
-
-// orderIDGate returns the channel that closes once NextValidID arrives
-// for the current connection.
-func (c *Client) orderIDGate() chan bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.orderIDReady
 }
 
 // ---------------------------------------------------------------------------
