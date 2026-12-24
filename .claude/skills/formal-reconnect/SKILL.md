@@ -31,11 +31,11 @@ Relied on, so a change to these can invalidate the model:
 Any new code that writes `Client.state`, `transport`, `orderIDReady`, `connSeq`, or
 `lostSeq` counts too.
 
-Sync commit: `73fcefe`. The model was last confirmed to describe the code there. To see what has
+Sync commit: `811be97`. The model was last confirmed to describe the code there. To see what has
 changed since:
 
 ```bash
-git diff 73fcefe -- client/client.go internal/transport/tcp.go internal/queue/unbounded.go
+git diff 811be97 -- client/client.go internal/transport/tcp.go internal/queue/unbounded.go
 ```
 
 ## Run it
