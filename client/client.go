@@ -286,6 +286,8 @@ func (c *Client) Connect(ctx context.Context) error {
 	c.connSeq++
 	c.serverVer = tp.ServerVersion()
 	c.connTime = tp.ConnectionTime()
+	// Reset the orderID gate: an earlier connection may have left it closed.
+	c.orderIDReady = make(chan bool)
 	c.mu.Unlock()
 
 	c.setState(event.ConnStateConnected)

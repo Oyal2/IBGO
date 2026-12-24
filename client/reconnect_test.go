@@ -517,3 +517,37 @@ func readTestFrame(conn net.Conn) {
 	}
 	_, _ = io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(header)))
 }
+
+// TestConnect_AfterLossWaitsForNextValidID covers calling Connect again after a
+// loss with auto-reconnect off. It used to report Ready at once, on the strength
+// of the NextValidID that the lost connection had received.
+func TestConnect_AfterLossWaitsForNextValidID(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := make(chan []byte, 1)
+		first <- nextValidIDMsg()
+		second := make(chan []byte, 1)
+		mt := &scriptedTransport{sessions: []chan []byte{first, second}}
+		c := newScriptedClient(t, mt, false)
+		if err := c.Connect(t.Context()); err != nil {
+			t.Fatalf("Connect() error: %v", err)
+		}
+		defer c.Disconnect()
+		close(first)
+		synctest.Wait()
+
+		errc := make(chan error, 1)
+		go func() { errc <- c.Connect(t.Context()) }()
+		synctest.Wait()
+		if got := c.State(); got != event.ConnStateConnected {
+			t.Errorf("State() before NextValidID = %v, want %v", got, event.ConnStateConnected)
+		}
+
+		second <- nextValidIDMsg()
+		if err := <-errc; err != nil {
+			t.Errorf("second Connect() error: %v", err)
+		}
+		if got := c.State(); got != event.ConnStateReady {
+			t.Errorf("State() after NextValidID = %v, want %v", got, event.ConnStateReady)
+		}
+	})
+}
