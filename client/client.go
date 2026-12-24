@@ -141,6 +141,8 @@ type Client struct {
 	wg        sync.WaitGroup     // Tracks all client-owned goroutines.
 	closeOnce sync.Once          // Ensures event channels close exactly once.
 
+	disconnectOnce sync.Once // Ensures Disconnect shuts down exactly once.
+
 	// mu guards the fields that reconnection swaps out: transport,
 	// dispatcher, limiter, serverVer, connTime, managedAccounts,
 	// orderIDReady, connSeq, and lostSeq.
@@ -241,7 +243,14 @@ func New(opts ...Option) (*Client, error) {
 // requests. On failure, the client remains in the Disconnected state.
 //
 // If ctx is nil, an internal timeout from WithConnectTimeout is used.
+//
+// A client cannot be reused after Disconnect, or after a Connect that failed
+// while waiting for NextValidID: Connect then returns ErrDisconnecting.
+// Create a new client instead.
 func (c *Client) Connect(ctx context.Context) error {
+	if c.ctx.Err() != nil {
+		return fmt.Errorf("client was shut down, create a new one: %w", ErrDisconnecting)
+	}
 	if c.State() != event.ConnStateDisconnected {
 		return ErrAlreadyConnected
 	}
@@ -359,6 +368,13 @@ func (c *Client) Connect(ctx context.Context) error {
 		// Teardown on failure.
 		c.cancel()
 		c.wg.Wait()
+
+		// Take what is installed now, which a reconnect may have replaced, and
+		// leave nothing for Disconnect to close again.
+		c.mu.Lock()
+		tp, lim = c.transport, c.limiter
+		c.transport, c.limiter = nil, nil
+		c.mu.Unlock()
 		if err := tp.Close(); err != nil {
 			c.logger.Warn("failed to close transport", "error", err)
 		}
@@ -392,12 +408,15 @@ func (c *Client) Connect(ctx context.Context) error {
 //
 // After Disconnect returns, reading from any event channel will
 // drain remaining buffered events and then receive zero values.
-// Disconnect is safe to call multiple times.
+// Disconnect is safe to call multiple times, and in any state: after a lost
+// connection or a failed Connect it still releases what is left.
 func (c *Client) Disconnect() {
-	if c.State() == event.ConnStateDisconnected {
-		return
-	}
+	c.disconnectOnce.Do(c.shutdown)
+}
 
+// shutdown does the work of Disconnect. It must not depend on the state, which
+// is already Disconnected after a loss without auto-reconnect.
+func (c *Client) shutdown() {
 	c.logger.Info("disconnecting")
 
 	c.setState(event.ConnStateDisconnected)
