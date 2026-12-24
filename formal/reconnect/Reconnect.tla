@@ -15,7 +15,8 @@ EXTENDS Naturals
 CONSTANTS
   MaxSession,     \* how many TCP sessions the gateway accepts in one run
   AutoReconnect,  \* opts.autoReconnect
-  Guarded         \* FALSE is client.go as written. TRUE is the proposed fix.
+  Guarded         \* TRUE is client.go as written. FALSE is the design before
+                  \* the fix, kept to show that the property can fail.
 
 Sessions == 1..MaxSession
 
@@ -31,10 +32,14 @@ VARIABLES
   connect,    \* the goroutine inside Connect()
   loop,       \* reconnectLoop goroutine, named by the session whose loss spawned it
   loopConn,   \* session that loop is bringing up
-  lossSeen    \* Guarded only: loss recorded under the same lock as the state
+  readGate,   \* session whose gate each waitForReady call reads: 0 is Connect
+  lossSeen    \* losses recorded in Client.lostSeq
 
 vars == <<state, transport, used, conn, id, gate, gateClosed, feeder, connect,
-          loop, loopConn, lossSeen>>
+          loop, loopConn, readGate, lossSeen>>
+
+(* A loss of session s or a later one: c.lostSeq >= seq in waitForReady. *)
+LostSince(s) == \E n \in s..MaxSession : lossSeen[n]
 
 (* Starts inside Connect(), just after setState(ConnStateConnected). *)
 Init ==
@@ -49,6 +54,7 @@ Init ==
   /\ connect = "start"
   /\ loop = [s \in Sessions |-> "none"]
   /\ loopConn = [s \in Sessions |-> 0]
+  /\ readGate = [w \in 0..MaxSession |-> 0]
   /\ lossSeen = [s \in Sessions |-> FALSE]
 
 ----------------------------------------------------------------------------
@@ -58,13 +64,13 @@ GatewaySendsNextValidID(s) ==
   /\ conn[s] = "live" /\ id[s] = "unsent"
   /\ id' = [id EXCEPT ![s] = "wire"]
   /\ UNCHANGED <<state, transport, used, conn, gate, gateClosed, feeder, connect,
-                 loop, loopConn, lossSeen>>
+                 loop, loopConn, lossSeen, readGate>>
 
 GatewayDrops(s) ==
   /\ conn[s] = "live"
   /\ conn' = [conn EXCEPT ![s] = "lost"]
   /\ UNCHANGED <<state, transport, used, id, gate, gateClosed, feeder, connect,
-                 loop, loopConn, lossSeen>>
+                 loop, loopConn, lossSeen, readGate>>
 
 ----------------------------------------------------------------------------
 (* dispatchLoop: the feeder and drainer goroutines of one session *)
@@ -73,20 +79,20 @@ FeederPushes(s) ==                    \* case data, ok := <-msgs, then q.Push
   /\ feeder[s] = "reading" /\ id[s] = "wire"
   /\ id' = [id EXCEPT ![s] = "queued"]
   /\ UNCHANGED <<state, transport, used, conn, gate, gateClosed, feeder, connect,
-                 loop, loopConn, lossSeen>>
+                 loop, loopConn, lossSeen, readGate>>
 
 FeederSeesClose(s) ==                 \* !ok: buffered messages are read first
   /\ feeder[s] = "reading" /\ conn[s] = "lost" /\ id[s] # "wire"
   /\ feeder' = [feeder EXCEPT ![s] = "lost"]
   /\ UNCHANGED <<state, transport, used, conn, id, gate, gateClosed, connect,
-                 loop, loopConn, lossSeen>>
+                 loop, loopConn, lossSeen, readGate>>
 
 DrainerHandlesID(s) ==                \* setNextOrderID closes the CURRENT gate
   /\ id[s] = "queued"
   /\ id' = [id EXCEPT ![s] = "handled"]
   /\ gateClosed' = [gateClosed EXCEPT ![gate] = TRUE]
   /\ UNCHANGED <<state, transport, used, conn, gate, feeder, connect,
-                 loop, loopConn, lossSeen>>
+                 loop, loopConn, lossSeen, readGate>>
 
 ----------------------------------------------------------------------------
 (* handleConnectionLost, on the feeder goroutine *)
@@ -96,22 +102,24 @@ LostWithoutAutoReconnect(s) ==        \* setState(ConnStateDisconnected)
   /\ state' = "Disconnected"
   /\ lossSeen' = [lossSeen EXCEPT ![s] = Guarded]
   /\ feeder' = [feeder EXCEPT ![s] = "done"]
-  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, connect, loop, loopConn>>
+  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, connect, loop, loopConn,
+                 readGate>>
 
 LostChecksState(s) ==                 \* if c.State() == ConnStateReconnecting
   /\ feeder[s] = "lost" /\ AutoReconnect /\ ~Guarded
   /\ feeder' = [feeder EXCEPT ![s] = IF state = "Reconnecting" THEN "done" ELSE "spawn"]
   /\ UNCHANGED <<state, transport, used, conn, id, gate, gateClosed, connect,
-                 loop, loopConn, lossSeen>>
+                 loop, loopConn, lossSeen, readGate>>
 
 LostSpawnsLoop(s) ==                  \* setState(Reconnecting); go reconnectLoop()
   /\ feeder[s] = "spawn"
   /\ state' = "Reconnecting"
   /\ feeder' = [feeder EXCEPT ![s] = "done"]
   /\ loop' = [loop EXCEPT ![s] = "dial"]
-  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, connect, loopConn, lossSeen>>
+  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, connect, loopConn, lossSeen,
+                 readGate>>
 
-(* Proposed fix: record the loss and choose who recovers under one lock. *)
+(* The section under c.mu: record the loss and choose who recovers. *)
 LostGuarded(s) ==
   /\ feeder[s] = "lost" /\ AutoReconnect /\ Guarded
   /\ lossSeen' = [lossSeen EXCEPT ![s] = TRUE]
@@ -120,7 +128,7 @@ LostGuarded(s) ==
        THEN UNCHANGED <<state, loop>>
        ELSE /\ state' = "Reconnecting"
             /\ loop' = [loop EXCEPT ![s] = "dial"]
-  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, connect, loopConn>>
+  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, connect, loopConn, readGate>>
 
 ----------------------------------------------------------------------------
 (* Connect(), from Step 4 on *)
@@ -128,23 +136,44 @@ LostGuarded(s) ==
 ConnectStartsDispatch ==              \* go c.dispatchLoop()
   /\ connect = "start"
   /\ feeder' = [feeder EXCEPT ![1] = "reading"]
-  /\ connect' = "wait"
-  /\ UNCHANGED <<state, transport, used, conn, id, gate, gateClosed, loop, loopConn, lossSeen>>
+  /\ connect' = "read"
+  /\ UNCHANGED <<state, transport, used, conn, id, gate, gateClosed, loop, loopConn,
+                 lossSeen, readGate>>
 
-(* waitForReady receives from orderIDGate(). The gate is read when the select
-   starts, so it is session 1's gate or one a reconnect has already installed. *)
-ConnectGateOpens ==
-  /\ connect = "wait"
-  /\ \E g \in 1..gate : gateClosed[g]
-  /\ connect' = "ready"
+ConnectReadsGate ==                   \* gate, seq := c.orderIDReady, c.connSeq
+  /\ connect = "read"
+  /\ connect' = "wait"
+  /\ readGate' = [readGate EXCEPT ![0] = gate]
   /\ UNCHANGED <<state, transport, used, conn, id, gate, gateClosed, feeder, loop,
                  loopConn, lossSeen>>
 
+ConnectGateOpens ==                   \* case <-gate
+  /\ connect = "wait" /\ gateClosed[readGate[0]]
+  /\ connect' = "ready"
+  /\ UNCHANGED <<state, transport, used, conn, id, gate, gateClosed, feeder, loop,
+                 loopConn, lossSeen, readGate>>
+
 ConnectSetsReady ==                   \* setState(ConnStateReady)
   /\ connect = "ready"
+  /\ ~(Guarded /\ LostSince(readGate[0]))
   /\ connect' = "done"
-  /\ state' = IF Guarded /\ lossSeen[1] THEN state ELSE "Ready"
-  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, feeder, loop, loopConn, lossSeen>>
+  /\ state' = "Ready"
+  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, feeder, loop, loopConn,
+                 lossSeen, readGate>>
+
+(* ErrNotConnected: Connect cancels the client context, waits for every
+   goroutine, then sets Disconnected. That is one step here because nothing it
+   stops can act after wg.Wait returns, and Disconnected is written last. *)
+ConnectFails ==
+  /\ connect = "ready"
+  /\ Guarded /\ LostSince(readGate[0])
+  /\ connect' = "failed"
+  /\ state' = "Disconnected"
+  /\ conn' = [s \in Sessions |-> IF conn[s] = "live" THEN "lost" ELSE conn[s]]
+  /\ id' = [s \in Sessions |-> IF id[s] = "queued" THEN "dropped" ELSE id[s]]
+  /\ feeder' = [s \in Sessions |-> IF feeder[s] = "none" THEN "none" ELSE "done"]
+  /\ loop' = [s \in Sessions |-> IF loop[s] = "none" THEN "none" ELSE "done"]
+  /\ UNCHANGED <<transport, used, gate, gateClosed, loopConn, lossSeen, readGate>>
 
 ----------------------------------------------------------------------------
 (* reconnectLoop and finishReconnect. A failed dial changes nothing, so it is
@@ -156,22 +185,28 @@ LoopDials(l) ==                       \* tp.Connect succeeds
   /\ conn' = [conn EXCEPT ![used + 1] = "live"]
   /\ loopConn' = [loopConn EXCEPT ![l] = used + 1]
   /\ loop' = [loop EXCEPT ![l] = "install"]
-  /\ UNCHANGED <<state, transport, id, gate, gateClosed, feeder, connect, lossSeen>>
+  /\ UNCHANGED <<state, transport, id, gate, gateClosed, feeder, connect, lossSeen, readGate>>
 
 LoopInstalls(l) ==                    \* the section under c.mu, then go dispatchLoop()
   /\ loop[l] = "install"
   /\ transport' = loopConn[l]
   /\ gate' = loopConn[l]
   /\ feeder' = [feeder EXCEPT ![loopConn[l]] = "reading"]
-  /\ loop' = [loop EXCEPT ![l] = "wait"]
-  /\ UNCHANGED <<state, used, conn, id, gateClosed, connect, loopConn, lossSeen>>
+  /\ loop' = [loop EXCEPT ![l] = "read"]
+  /\ UNCHANGED <<state, used, conn, id, gateClosed, connect, loopConn, lossSeen, readGate>>
 
-LoopGateOpens(l) ==                   \* case <-c.orderIDGate()
-  /\ loop[l] = "wait"
-  /\ \E g \in loopConn[l]..gate : gateClosed[g]
-  /\ loop' = [loop EXCEPT ![l] = "ready"]
+LoopReadsGate(l) ==                   \* gate, seq := c.orderIDReady, c.connSeq
+  /\ loop[l] = "read"
+  /\ loop' = [loop EXCEPT ![l] = "wait"]
+  /\ readGate' = [readGate EXCEPT ![l] = gate]
   /\ UNCHANGED <<state, transport, used, conn, id, gate, gateClosed, feeder, connect,
                  loopConn, lossSeen>>
+
+LoopGateOpens(l) ==                   \* case <-gate
+  /\ loop[l] = "wait" /\ gateClosed[readGate[l]]
+  /\ loop' = [loop EXCEPT ![l] = "ready"]
+  /\ UNCHANGED <<state, transport, used, conn, id, gate, gateClosed, feeder, connect,
+                 loopConn, lossSeen, readGate>>
 
 LoopTimesOut(l) ==                    \* ErrConnectTimeout: tp.Close(), then back off
   /\ loop[l] = "wait"
@@ -179,14 +214,16 @@ LoopTimesOut(l) ==                    \* ErrConnectTimeout: tp.Close(), then bac
   /\ \/ UNCHANGED id
      \/ id[loopConn[l]] = "wire" /\ id' = [id EXCEPT ![loopConn[l]] = "dropped"]
   /\ loop' = [loop EXCEPT ![l] = "dial"]
-  /\ UNCHANGED <<state, transport, used, gate, gateClosed, feeder, connect, loopConn, lossSeen>>
+  /\ UNCHANGED <<state, transport, used, gate, gateClosed, feeder, connect, loopConn,
+                 lossSeen, readGate>>
 
 LoopSetsReady(l) ==                   \* setState(ConnStateReady), then return
   /\ loop[l] = "ready"
-  /\ IF Guarded /\ lossSeen[loopConn[l]]
+  /\ IF Guarded /\ LostSince(readGate[l])
        THEN loop' = [loop EXCEPT ![l] = "dial"] /\ UNCHANGED state
        ELSE loop' = [loop EXCEPT ![l] = "done"] /\ state' = "Ready"
-  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, feeder, connect, loopConn, lossSeen>>
+  /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, feeder, connect, loopConn,
+                 lossSeen, readGate>>
 
 ----------------------------------------------------------------------------
 (* Valid end states, as an explicit no-op: every session has been used and lost
@@ -194,7 +231,7 @@ LoopSetsReady(l) ==                   \* setState(ConnStateReady), then return
 Rest ==
   /\ \A s \in Sessions : conn[s] # "live" /\ feeder[s] \in {"none", "done"}
                          /\ id[s] # "queued"
-  /\ connect \in {"wait", "done"}
+  /\ connect \in {"wait", "done", "failed"}
   /\ \A l \in Sessions : loop[l] \in {"none", "done", "dial"}
   /\ UNCHANGED vars
 
@@ -204,9 +241,10 @@ Next ==
        \/ FeederPushes(s) \/ FeederSeesClose(s) \/ DrainerHandlesID(s)
        \/ LostWithoutAutoReconnect(s) \/ LostChecksState(s)
        \/ LostSpawnsLoop(s) \/ LostGuarded(s)
-       \/ LoopDials(s) \/ LoopInstalls(s) \/ LoopGateOpens(s)
+       \/ LoopDials(s) \/ LoopInstalls(s) \/ LoopReadsGate(s) \/ LoopGateOpens(s)
        \/ LoopTimesOut(s) \/ LoopSetsReady(s)
-  \/ ConnectStartsDispatch \/ ConnectGateOpens \/ ConnectSetsReady
+  \/ ConnectStartsDispatch \/ ConnectReadsGate \/ ConnectGateOpens
+  \/ ConnectSetsReady \/ ConnectFails
   \/ Rest
 
 Spec == Init /\ [][Next]_vars

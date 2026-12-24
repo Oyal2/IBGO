@@ -4,9 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# Which design client.go follows. FALSE: as of the sync commit, a loss and the
-# move to Ready are decided separately. Set TRUE once both happen under one lock.
-CODE_GUARDED=FALSE
+# Which design client.go follows. TRUE: a loss and the move to Ready are decided
+# under one lock. FALSE: they are decided separately, as they were before the fix.
+CODE_GUARDED=TRUE
 
 SESSIONS=4
 JAR_URL=https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar

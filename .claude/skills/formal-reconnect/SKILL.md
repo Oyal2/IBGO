@@ -11,7 +11,7 @@ with nobody trying to reconnect.
 **Harm.** `State()` reports `Ready` on a dead socket, no reconnect is attempted, and requests,
 orders included, return success and are never delivered.
 
-**Status.** Known broken at the sync commit. See [Known finding](#known-finding).
+**Status.** Holds at the sync commit. The bug this check found is under [History](#history).
 
 ## Does my change touch this?
 
@@ -20,7 +20,7 @@ Covered, in `client/client.go`:
 - `Connect`, from Step 4 on
 - `dispatchLoop`, both the feeder and the drainer
 - `handleConnectionLost`, `reconnectLoop`, `finishReconnect`
-- `waitForReady`, `orderIDGate`, `setNextOrderID`, `setState`
+- `waitForReady`, `setNextOrderID`, `setState`
 
 Relied on, so a change to these can invalidate the model:
 
@@ -28,13 +28,14 @@ Relied on, so a change to these can invalidate the model:
   after every message already read has been queued
 - `Unbounded.Pop` in `internal/queue/unbounded.go`: queued items are still returned after `Close`
 
-Any new code that writes `Client.state`, `transport`, or `orderIDReady` counts too.
+Any new code that writes `Client.state`, `transport`, `orderIDReady`, `connSeq`, or
+`lostSeq` counts too.
 
-Sync commit: `b8682ef`. The model was last confirmed to describe the code there. To see what has
+Sync commit: `1057e16`. The model was last confirmed to describe the code there. To see what has
 changed since:
 
 ```bash
-git diff b8682ef -- client/client.go internal/transport/tcp.go internal/queue/unbounded.go
+git diff 1057e16 -- client/client.go internal/transport/tcp.go internal/queue/unbounded.go
 ```
 
 ## Run it
@@ -70,24 +71,25 @@ comment gives the code it stands for.
 - **Every step can happen:** it is a bug. Report the steps and the harm. Never weaken
   `LossIsNeverForgotten` to get a pass.
 
-## Known finding
+## History
 
-`handleConnectionLost` ignores a loss while the state is `Reconnecting`, on the assumption that the
-loss came from an abandoned transport. It can also be the transport being brought up:
+Until `1057e16`, `handleConnectionLost` ignored a loss while the state was `Reconnecting`, on the
+assumption that it came from an abandoned transport. It could also be the transport being brought
+up:
 
 1. The connection drops, and `reconnectLoop` dials a new one.
 2. The gateway sends `NextValidID`, then drops that connection too.
-3. The feeder sees the close. The state is `Reconnecting`, so `handleConnectionLost` returns.
-4. `waitForReady` sees that `NextValidID` arrived and sets `Ready`. `reconnectLoop` returns.
+3. The feeder sees the close. The state is `Reconnecting`, so `handleConnectionLost` returned.
+4. `waitForReady` saw that `NextValidID` had arrived and set `Ready`. `reconnectLoop` returned.
 
-Nothing is left to notice that the connection is dead. With auto-reconnect off, a first connection
-dropped right after `NextValidID` ends the same way: `Disconnected` is overwritten by `Ready`, and
-`Connect` returns nil.
+Now `handleConnectionLost` records the loss in `lostSeq` and reads the state under `Client.mu`, and
+`waitForReady` checks `lostSeq` under the same lock before it sets `Ready`. Keep both halves under
+that lock. `CODE_GUARDED` in `run.sh` says which of the two designs `client.go` follows, and the old
+one stays in the model to show that the check can fail.
 
-The `Guarded` actions in the model describe a fix that holds in every ordering checked: record the
-loss and read the state under one lock, and have `waitForReady` refuse `Ready` when a loss is
-already recorded for that connection. When it lands, set `CODE_GUARDED=TRUE` in `run.sh`, check the
-`Guarded` actions against the code as written, and update this section and the sync commit.
+The regression tests are `TestReconnect_DroppedAfterNextValidID` and
+`TestConnect_DroppedAfterNextValidID` in `client/reconnect_test.go`. They force the bad ordering
+every time and run in the normal suite.
 
 ## Changing the check
 
