@@ -121,7 +121,8 @@ func (c *Client) ReqAllOpenOrders(ctx context.Context) error {
 }
 
 // ReqIDs requests the next valid order ID from IB.
-// The result updates the internal counter and fires on the System() channel.
+// The result can raise the internal counter, never lower it, and fires on the
+// System() channel.
 func (c *Client) ReqIDs(ctx context.Context) error {
 	if c.ServerVersion() >= protocol.MinServerVerProtobufRestMessages3 {
 		msg, err := protocol.EncodeReqIDsProto(1) // numIds: legacy encoder also hardcodes 1

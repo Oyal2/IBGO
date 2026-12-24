@@ -1077,8 +1077,16 @@ func (c *Client) setState(s event.ConnState) {
 	}
 }
 
+// setNextOrderID records a NextValidID from the gateway. It only ever raises the
+// counter: the gateway can send an ID that NextOrderID has already returned,
+// because it has not received an order using that ID yet.
 func (c *Client) setNextOrderID(id int) {
-	c.nextOrderID.Store(int64(id))
+	for {
+		cur := c.nextOrderID.Load()
+		if int64(id) <= cur || c.nextOrderID.CompareAndSwap(cur, int64(id)) {
+			break
+		}
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
