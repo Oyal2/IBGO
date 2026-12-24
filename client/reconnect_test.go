@@ -2,7 +2,12 @@ package client
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
+	"io"
+	"net"
+	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -215,6 +220,7 @@ type scriptedTransport struct {
 	mu       sync.Mutex
 	sessions []chan []byte
 	connects int
+	closes   int
 }
 
 func (s *scriptedTransport) Connect(context.Context) error {
@@ -242,7 +248,13 @@ func (s *scriptedTransport) connectCount() int {
 func (s *scriptedTransport) Send([]byte) error      { return nil }
 func (s *scriptedTransport) ServerVersion() int     { return 176 }
 func (s *scriptedTransport) ConnectionTime() string { return "20250101 12:00:00 EST" }
-func (s *scriptedTransport) Close() error           { return nil }
+
+func (s *scriptedTransport) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closes++
+	return nil
+}
 
 func nextValidIDMsg() []byte {
 	e := protocol.NewEncoder()
@@ -353,4 +365,155 @@ func TestConnect_DroppedAfterNextValidID(t *testing.T) {
 			t.Errorf("State() = %v, want %v", got, event.ConnStateDisconnected)
 		}
 	})
+}
+
+// TestReconnect_ReleasesOldConnection verifies that a reconnect stops the
+// goroutines of the connection it replaces. Each one used to leave its rate
+// limiter and its transport's write loop running.
+func TestReconnect_ReleasesOldConnection(t *testing.T) {
+	gw := newTCPGateway(t)
+	c, err := New(
+		WithGateway("127.0.0.1", gw.port),
+		WithAutoReconnect(true),
+		WithReconnectBackoff(time.Millisecond, time.Millisecond),
+	)
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+	loops := []string{"(*TokenBucketLimiter).refill(", "(*TCP).writeLoop("}
+	before := countGoroutines(loops)
+	if err := c.Connect(t.Context()); err != nil {
+		t.Fatalf("Connect() error: %v", err)
+	}
+	defer c.Disconnect()
+
+	const reconnects = 3
+	for range reconnects {
+		gw.drop()
+		waitReady(t, c)
+	}
+
+	// The current connection owns one of each.
+	deadline := time.Now().Add(2 * time.Second)
+	for i, loop := range loops {
+		got := countGoroutines(loops)[i] - before[i]
+		for got != 1 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			got = countGoroutines(loops)[i] - before[i]
+		}
+		if got != 1 {
+			t.Errorf("%d goroutines in %s) after %d reconnects, want 1", got, loop, reconnects)
+		}
+	}
+}
+
+// TestReconnect_KeepsCallerSuppliedParts verifies that a transport and a rate
+// limiter passed in as options, which every connection reuses, stay open.
+func TestReconnect_KeepsCallerSuppliedParts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := make(chan []byte, 1)
+		first <- nextValidIDMsg()
+		second := make(chan []byte, 1)
+		second <- nextValidIDMsg()
+		mt := &scriptedTransport{sessions: []chan []byte{first, second}}
+		c := newScriptedClient(t, mt, true)
+		if err := c.Connect(t.Context()); err != nil {
+			t.Fatalf("Connect() error: %v", err)
+		}
+		defer c.Disconnect()
+
+		close(first)
+		time.Sleep(2 * c.opts.reconnectInitial)
+		synctest.Wait()
+
+		if got := c.State(); got != event.ConnStateReady {
+			t.Fatalf("State() = %v, want %v", got, event.ConnStateReady)
+		}
+		if c.opts.rateLimiter.(*noopLimiter).closed.Load() {
+			t.Error("reconnect closed the caller's rate limiter")
+		}
+		mt.mu.Lock()
+		defer mt.mu.Unlock()
+		if mt.closes != 0 {
+			t.Errorf("reconnect closed the caller's transport %d times, want 0", mt.closes)
+		}
+	})
+}
+
+// waitReady waits for the reconnect that follows a drop.
+func waitReady(t *testing.T, c *Client) {
+	t.Helper()
+	timeout := time.After(5 * time.Second)
+	for lost := false; ; {
+		select {
+		case evt := <-c.System():
+			switch {
+			case evt.Type == event.SystemTypeDisconnected:
+				lost = true
+			case lost && evt.Message == "reconnected and ready":
+				return
+			}
+		case <-timeout:
+			t.Fatalf("no reconnect within 5s: state = %v", c.State())
+		}
+	}
+}
+
+// countGoroutines returns how many goroutines have each function on their stack.
+func countGoroutines(funcs []string) []int {
+	buf := make([]byte, 1<<20)
+	stacks := string(buf[:runtime.Stack(buf, true)])
+	counts := make([]int, len(funcs))
+	for i, f := range funcs {
+		counts[i] = strings.Count(stacks, f)
+	}
+	return counts
+}
+
+// tcpGateway is a loopback IB Gateway that completes the handshake, sends
+// NextValidID, and holds the connection until drop.
+type tcpGateway struct {
+	port  int
+	conns chan net.Conn
+}
+
+func newTCPGateway(t *testing.T) *tcpGateway {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	gw := &tcpGateway{port: ln.Addr().(*net.TCPAddr).Port, conns: make(chan net.Conn, 8)}
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = io.ReadFull(conn, make([]byte, len("API\x00")))
+			readTestFrame(conn) // version range
+			writeTestFrame(conn, []byte("176\x0020250101 12:00:00 EST\x00"))
+			readTestFrame(conn) // startAPI
+			writeTestFrame(conn, nextValidIDMsg())
+			gw.conns <- conn
+		}
+	}()
+	return gw
+}
+
+// drop closes the oldest open connection.
+func (gw *tcpGateway) drop() { _ = (<-gw.conns).Close() }
+
+func writeTestFrame(conn net.Conn, payload []byte) {
+	frame := binary.BigEndian.AppendUint32(nil, uint32(len(payload)))
+	_, _ = conn.Write(append(frame, payload...))
+}
+
+func readTestFrame(conn net.Conn) {
+	header := make([]byte, 4)
+	if _, err := io.ReadFull(conn, header); err != nil {
+		return
+	}
+	_, _ = io.CopyN(io.Discard, conn, int64(binary.BigEndian.Uint32(header)))
 }

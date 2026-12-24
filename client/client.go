@@ -892,6 +892,8 @@ func (c *Client) handleConnectionLost(seq int) {
 func (c *Client) reconnectLoop() {
 	defer c.wg.Done()
 
+	c.releaseConnection()
+
 	backoff := c.opts.reconnectInitial
 	attempt := 0
 
@@ -953,6 +955,24 @@ func (c *Client) reconnectLoop() {
 		if backoff > c.opts.reconnectMax {
 			backoff = c.opts.reconnectMax
 		}
+	}
+}
+
+// releaseConnection stops the lost connection's transport and rate limiter,
+// whose goroutines would otherwise outlive it. Ones supplied through options
+// are left open, because the next connection reuses them.
+func (c *Client) releaseConnection() {
+	c.mu.RLock()
+	tp, lim := c.transport, c.limiter
+	c.mu.RUnlock()
+
+	if tp != nil && c.opts.transporter == nil {
+		if err := tp.Close(); err != nil {
+			c.logger.Warn("failed to close lost transport", "error", err)
+		}
+	}
+	if lim != nil && c.opts.rateLimiter == nil {
+		lim.Close()
 	}
 }
 
