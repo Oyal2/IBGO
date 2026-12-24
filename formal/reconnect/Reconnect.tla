@@ -115,7 +115,7 @@ LostSpawnsLoop(s) ==                  \* setState(Reconnecting); go reconnectLoo
   /\ feeder[s] = "spawn"
   /\ state' = "Reconnecting"
   /\ feeder' = [feeder EXCEPT ![s] = "done"]
-  /\ loop' = [loop EXCEPT ![s] = "dial"]
+  /\ loop' = [loop EXCEPT ![s] = "release"]
   /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, connect, loopConn, lossSeen,
                  readGate>>
 
@@ -127,7 +127,7 @@ LostGuarded(s) ==
   /\ IF state = "Reconnecting"
        THEN UNCHANGED <<state, loop>>
        ELSE /\ state' = "Reconnecting"
-            /\ loop' = [loop EXCEPT ![s] = "dial"]
+            /\ loop' = [loop EXCEPT ![s] = "release"]
   /\ UNCHANGED <<transport, used, conn, id, gate, gateClosed, connect, loopConn, readGate>>
 
 ----------------------------------------------------------------------------
@@ -178,6 +178,15 @@ ConnectFails ==
 ----------------------------------------------------------------------------
 (* reconnectLoop and finishReconnect. A failed dial changes nothing, so it is
    not an action: the loop just stays in "dial". *)
+
+LoopReleases(l) ==                    \* releaseConnection: tp.Close() on c.transport
+  /\ loop[l] = "release"
+  /\ conn' = [conn EXCEPT ![transport] = "lost"]
+  /\ \/ UNCHANGED id
+     \/ id[transport] = "wire" /\ id' = [id EXCEPT ![transport] = "dropped"]
+  /\ loop' = [loop EXCEPT ![l] = "dial"]
+  /\ UNCHANGED <<state, transport, used, gate, gateClosed, feeder, connect, loopConn,
+                 lossSeen, readGate>>
 
 LoopDials(l) ==                       \* tp.Connect succeeds
   /\ loop[l] = "dial" /\ used < MaxSession
@@ -241,7 +250,7 @@ Next ==
        \/ FeederPushes(s) \/ FeederSeesClose(s) \/ DrainerHandlesID(s)
        \/ LostWithoutAutoReconnect(s) \/ LostChecksState(s)
        \/ LostSpawnsLoop(s) \/ LostGuarded(s)
-       \/ LoopDials(s) \/ LoopInstalls(s) \/ LoopReadsGate(s) \/ LoopGateOpens(s)
+       \/ LoopReleases(s) \/ LoopDials(s) \/ LoopInstalls(s) \/ LoopReadsGate(s) \/ LoopGateOpens(s)
        \/ LoopTimesOut(s) \/ LoopSetsReady(s)
   \/ ConnectStartsDispatch \/ ConnectReadsGate \/ ConnectGateOpens
   \/ ConnectSetsReady \/ ConnectFails

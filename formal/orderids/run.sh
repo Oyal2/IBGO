@@ -4,9 +4,9 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# Which design client.go follows. FALSE: setNextOrderID stores whatever the
-# gateway sends. TRUE: it only ever raises the counter.
-CODE_MONOTONIC=FALSE
+# Which design client.go follows. TRUE: setNextOrderID only ever raises the
+# counter. FALSE: it stores whatever the gateway sends, as it did before the fix.
+CODE_MONOTONIC=TRUE
 
 DRAWS=4
 REQ_IDS=2

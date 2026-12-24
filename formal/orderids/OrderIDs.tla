@@ -15,7 +15,8 @@ CONSTANTS
   MaxDraws,    \* calls to NextOrderID, direct or through PlaceOrder(ctx, 0, ...)
   MaxReqIDs,   \* calls to ReqIDs
   MaxSession,  \* connections, so MaxSession - 1 reconnects
-  Monotonic    \* FALSE is client.go as written. TRUE is the proposed fix.
+  Monotonic    \* TRUE is client.go as written. FALSE is the design before
+               \* the fix, kept to show that the property can fail.
 
 Draws == 1..MaxDraws
 Sessions == 1..MaxSession
@@ -69,7 +70,8 @@ SendReqIDs ==                         \* ReqIDs
   /\ out' = [out EXCEPT ![session] = Append(@, 0)]
   /\ UNCHANGED <<next, drawn, drawnID, sent, session, in, gwNext>>
 
-HandleNextValidID(s) ==               \* setNextOrderID: c.nextOrderID.Store(id)
+HandleNextValidID(s) ==               \* setNextOrderID: the compare-and-swap that wins,
+                                      \* or the Load that finds nothing to raise
   /\ in[s] # <<>>
   /\ next' = IF Monotonic THEN Max(next, Head(in[s])) ELSE Head(in[s])
   /\ in' = [in EXCEPT ![s] = Tail(@)]

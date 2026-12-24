@@ -1,6 +1,6 @@
 ---
 name: formal-reconnect
-description: "Model check (TLA+) and real-client replay for connection recovery in client/client.go: a lost connection is never forgotten. Use before and after changing Connect, dispatchLoop, handleConnectionLost, reconnectLoop, finishReconnect, waitForReady, setNextOrderID, setState, or how the transport reports a closed connection."
+description: "Model check (TLA+) and real-client replay for connection recovery in client/client.go: a lost connection is never forgotten. Use before and after changing Connect, dispatchLoop, handleConnectionLost, reconnectLoop, releaseConnection, finishReconnect, waitForReady, setNextOrderID, setState, or how the transport reports a closed connection."
 ---
 
 # Formal check: reconnect
@@ -19,7 +19,7 @@ Covered, in `client/client.go`:
 
 - `Connect`, from Step 4 on
 - `dispatchLoop`, both the feeder and the drainer
-- `handleConnectionLost`, `reconnectLoop`, `finishReconnect`
+- `handleConnectionLost`, `reconnectLoop`, `releaseConnection`, `finishReconnect`
 - `waitForReady`, `setNextOrderID`, `setState`
 
 Relied on, so a change to these can invalidate the model:
@@ -31,11 +31,11 @@ Relied on, so a change to these can invalidate the model:
 Any new code that writes `Client.state`, `transport`, `orderIDReady`, `connSeq`, or
 `lostSeq` counts too.
 
-Sync commit: `1057e16`. The model was last confirmed to describe the code there. To see what has
+Sync commit: `73fcefe`. The model was last confirmed to describe the code there. To see what has
 changed since:
 
 ```bash
-git diff 1057e16 -- client/client.go internal/transport/tcp.go internal/queue/unbounded.go
+git diff 73fcefe -- client/client.go internal/transport/tcp.go internal/queue/unbounded.go
 ```
 
 ## Run it

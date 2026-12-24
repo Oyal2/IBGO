@@ -10,7 +10,7 @@ description: "Model check (TLA+) and real-client replay for order ID uniqueness 
 **Harm.** Two different orders go out under one ID. `PlaceOrder` with an ID already in use is a
 request to modify that order, so the second order can change the first or be rejected against it.
 
-**Status.** Known broken at the sync commit. See [Known finding](#known-finding).
+**Status.** Holds at the sync commit. The bug this check found is under [History](#history).
 
 ## Does my change touch this?
 
@@ -24,11 +24,11 @@ Covered:
 Any new code that writes `nextOrderID` counts too. `setNextOrderID` is also covered by the
 `formal-reconnect` skill, so run both checks after changing it.
 
-Sync commit: `1057e16`. The model was last confirmed to describe the code there. To see what has
+Sync commit: `73fcefe`. The model was last confirmed to describe the code there. To see what has
 changed since:
 
 ```bash
-git diff 1057e16 -- client/client.go client/orders.go internal/dispatcher/dispatch.go \
+git diff 73fcefe -- client/client.go client/orders.go internal/dispatcher/dispatch.go \
   internal/dispatcher/dispatch_proto_session.go
 ```
 
@@ -64,20 +64,21 @@ gives the code it stands for.
 - **Every step can happen:** it is a bug. Report the steps and the harm. Never weaken
   `NoIDDrawnTwice` to get a pass.
 
-## Known finding
+## History
 
-`setNextOrderID` stores whatever ID the gateway sends, even one lower than IDs already handed out.
-`NextOrderID` then returns those IDs again. Two ways to get there:
+Until `217f52b`, `setNextOrderID` stored whatever ID the gateway sent, even one lower than IDs already
+handed out. `NextOrderID` then returned those IDs again. Two ways it happened:
 
-- **`ReqIDs` crosses an order.** Call `ReqIDs`, then place an order with ID 101. The gateway
-  answered `ReqIDs` before it saw that order, so its reply still says 100. The next order is 101 too.
-- **A reconnect while an ID is held.** Draw 101 for later use, as the README does for bracket orders.
-  The connection drops, and the gateway, which never saw 101, says 100 on the new one. The next draw
-  is 101 again. No `ReqIDs` call is needed.
+- **`ReqIDs` crossed an order.** Call `ReqIDs`, then place an order with ID 101. The gateway had
+  answered `ReqIDs` before it saw that order, so its reply still said 100. The next order was 101 too.
+- **A reconnect while an ID was held.** Draw 101 for later use, as the README does for bracket
+  orders. The connection drops, and the gateway, which never saw 101, says 100 on the new one. The
+  next draw was 101 again.
 
-The `Monotonic` branch in the model describes a fix that holds in every ordering checked: only ever
-raise the counter. When it lands, set `CODE_MONOTONIC=TRUE` in `run.sh`, check
-`HandleNextValidID` against the code as written, and update this section and the sync commit.
+Now `setNextOrderID` only ever raises the counter. `CODE_MONOTONIC` in `run.sh` says which of the two
+designs `client.go` follows, and the old one stays in the model to show that the check can fail.
+
+The regression tests are in `client/orderid_test.go` and run in the normal suite.
 
 ## Changing the check
 

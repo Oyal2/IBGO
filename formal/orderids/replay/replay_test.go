@@ -89,8 +89,8 @@ func place(t *testing.T, c *client.Client, id int, symbol string) {
 	}
 }
 
-// unlimited is a rate limiter that never waits. The default one starts a
-// goroutine that a reconnect leaves running, and synctest rejects that.
+// unlimited is a rate limiter that never waits. It keeps the default limiter's
+// refill goroutine out of the synctest bubble, so this test is only about IDs.
 type unlimited struct{}
 
 func (unlimited) Wait(context.Context) error { return nil }
