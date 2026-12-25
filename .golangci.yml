@@ -1,0 +1,351 @@
+# golangci-lint v2 configuration
+#
+# Copied from the go-style skill in Oyal2/personal-agents. IBGO's own settings are the import prefix,
+# the gosec G304 exclusion, and the baseline under `issues`.
+#
+# Enforces the mechanically checkable half of the Uber Go Style Guide, the Google Go Style
+# Guide, Effective Go, and Go Code Review Comments. Each rule cites the guide it comes from.
+#
+# Run: golangci-lint run ./...
+#
+# Only lines changed since the baseline are reported. To see the older backlog too:
+# `golangci-lint run --new-from-rev= ./...`
+#
+# Checked against golangci-lint 2.16. Pin the same version in CI as on developer machines:
+# linters and their bundled analyzers change between minor releases, so two versions report
+# different findings from one config.
+#
+# modernize only suggests what the `go` line in go.mod allows, so it is safe on older modules.
+#
+# Deliberately NOT enabled, so nobody re-adds them:
+#   lll               Google sets no fixed line length; refactor instead of wrapping.
+#   prealloc          Google: size hints only with empirical evidence, not by default.
+#   gochecknoglobals  Flags logically-constant lookup tables, which Google allows.
+#   gomoddirectives   Flags a deliberate local `replace` used for co-developing two repos.
+#   err113            Conflicts with Uber's inline errors.New for unmatched errors.
+#   wrapcheck         Conflicts with using %v to hide internals at system boundaries.
+#   noinlineerr       Contradicts Uber "Reduce Scope of Variables" (if err := ...; err != nil).
+#   decorder          Cannot express Uber's grouping by receiver: it flags an enum type
+#                     followed by its const block and String method. funcorder plus review
+#                     cover file layout instead.
+#   grouper           gofmt and goimports already group imports.
+#   intrange          Duplicates modernize's rangeint analyzer.
+#   copyloopvar       Also flags `i := i` in three-clause loops, where the copy can matter.
+#                     modernize's forvar removes only the copies that are redundant.
+#   forcetypeassert   Duplicates errcheck's check-type-assertions.
+#   testpackage       Bans in-package tests, which Google allows.
+#   gocognit, nestif, goconst  Thresholds, not bugs. An agent refactors to satisfy the number.
+#   varnamelen, exhaustruct, paralleltest  Too noisy for the value.
+#
+# Opt in per project:
+#   spancheck         Needs OpenTelemetry to be useful.
+#   protogetter       Also flags an optional field passed as a pointer to keep "unset" apart from
+#                     zero, and its fix loses that. Safe where no code reads presence that way.
+#
+# revive rules left out because an enabled linter reports the same thing:
+#   staticcheck  receiver-naming, error-return, time-naming, error-naming, context-keys-type,
+#                errorf, constant-logical-expr
+#   govet        string-of-int, waitgroup-by-value, atomic
+#   others       use-any (modernize), bare-return (nakedret), redefines-builtin-id (predeclared)
+
+version: "2"
+
+# ---------------------------------------------------------------------------
+# Linters
+# ---------------------------------------------------------------------------
+
+linters:
+  default: none
+  enable:
+    # --- Core (both guides) ------------------------------------------------
+    - errcheck        # Don't ignore errors [Uber: Handle Errors]
+    - govet           # go vet checks [both guides: standard tooling]
+    - staticcheck     # SA/S/ST/QF rules; subsumes gosimple and stylecheck, but not unused
+    - unused          # Dead constants, functions, types, and fields; separate from staticcheck in v2
+    - ineffassign     # Detect useless assignments
+    - modernize       # Modern language and stdlib forms, same analyzers as `go fix` [go.dev]
+
+    # --- Error handling (both guides) --------------------------------------
+    - errorlint       # errors.Is/As instead of == / type assertion [Uber: Error Wrapping]
+    - nilerr          # Return non-nil error when err != nil check passed
+    - nilnesserr      # Returning err, already known nil, after checking err2
+    - errname         # Sentinel errors: ErrFoo, error types: FooError [Uber: Error Naming]
+    - nilnil          # No `return nil, nil` [Google: In-band errors]
+
+    # --- API design --------------------------------------------------------
+    - containedctx    # No context.Context in structs [Google/CRC: Contexts]
+    - contextcheck    # Propagate the caller's ctx, don't start a new one [Google: Contexts]
+    - ireturn         # Accept interfaces, return concrete types [Google: Interfaces]
+    - iface           # No duplicate interfaces [Google: Avoid unnecessary interfaces]
+    - recvcheck       # Don't mix value and pointer receivers [Google/CRC: Receiver Type]
+    - gochecknoinits  # No init() [Uber: Avoid init()]
+    - musttag         # Field tags on marshaled structs [Uber: Use field tags]
+    - reassign        # Don't reassign another package's variables [Google: Global state]
+
+    # --- Style (Uber) ------------------------------------------------------
+    - nakedret        # No naked returns [Uber: explicitly banned]
+    - revive          # Configurable style rules (see settings below)
+    - unconvert       # Unnecessary type conversions [Uber: Avoid Unnecessary Conversions]
+    - unparam         # Unused function parameters
+    - misspell        # Typos in comments and strings [Google: commentary]
+    - nolintlint      # nolint directives must have a reason
+    - usestdlibvars   # Use stdlib constants (http.StatusOK, etc.) [Uber: use standard lib]
+    - embeddedstructfieldcheck  # Embedded fields first, then a blank line [Uber: Embedding in Structs]
+    - funcorder       # Constructor after its type, exported before unexported [Uber: Function Grouping and Ordering]
+    - godot           # Doc comments are full sentences [Google: Comment sentences]
+    - goprintffuncname  # Printf-style functions with no result end in f [Uber: Naming Printf-style Functions]
+    - depguard        # Banned imports (see settings below)
+
+    # --- Performance (Uber) ------------------------------------------------
+    - perfsprint      # strconv over fmt [Uber: Prefer strconv over fmt]
+    - mirror          # Avoid needless string/[]byte conversions [Uber: repeated conversions]
+
+    # --- Safety (both guides) ----------------------------------------------
+    - bodyclose       # Close HTTP response bodies [Uber: resource cleanup]
+    - sqlclosecheck   # Close sql.Rows and sql.Stmt; silent without database/sql [go.dev: Querying for data]
+    - rowserrcheck    # Check rows.Err() after the loop; silent without database/sql [go.dev: Querying for data]
+    - noctx           # HTTP requests must use context [Google: context usage]
+    - gocritic        # Opinionated but catches real bugs
+    - gosec           # Security-oriented checks (incl. G404 math/rand for keys [Google: crypto/rand])
+    - exhaustive      # Exhaustive switch on enum types [Uber: be explicit]
+    - sloglint        # Consistent slog usage [both: structured logging]
+    - predeclared     # Don't shadow Go builtins [Google: don't redefine builtins]
+    - durationcheck   # Duration * Duration [Uber: Use "time" to handle time]
+    - makezero        # append to a slice made with non-zero length
+    - fatcontext      # Nested contexts growing in loops
+    - bidichk         # Dangerous unicode bidi sequences [go.dev: security]
+    - asasalint       # []any passed as a single any to a variadic
+    - errchkjson      # Unsupported types / unchecked errors in encoding/json
+    - gocheckcompilerdirectives  # Misspelled //go: directives, which the compiler silently ignores
+    - exptostd        # golang.org/x/exp helpers that are now in the stdlib
+    - nosprintfhostport          # Sprintf("%s:%d") for host:port; use net.JoinHostPort
+
+    # --- Tests (Google: Go Test Comments) ----------------------------------
+    - thelper         # t.Helper() first in test helpers [Google: Test helpers]
+    - usetesting      # t.TempDir, t.Setenv, t.Chdir over hand-rolled versions; modernize covers t.Context
+    - testableexamples  # Example functions have an Output comment [Google: Examples]
+
+  # --- Linter-specific settings --------------------------------------------
+  settings:
+
+    errcheck:
+      check-type-assertions: true   # [Uber: Handle Type Assertion Failures]
+      check-blank: false
+
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment  # Too noisy
+        - shadow          # Its docs admit too many false positives; flags scoped `if err :=`
+
+    modernize:
+      disable:
+        - omitzero        # Changes JSON output; removed from `go fix` for Go 1.28
+
+    staticcheck:
+      checks:
+        - all   # includes ST1000: every package has a package comment [Effective Go, Google, CRC]
+
+    nakedret:
+      max-func-lines: 0  # Ban ALL naked returns [Uber]
+
+    ireturn:
+      allow:
+        - anon
+        - error
+        - empty
+        - stdlib
+        - generic   # returning a type parameter T is not returning an interface
+        # Generated gRPC clients exist only as interfaces. Matches FooClient in a versioned proto package.
+        - '/v[0-9]+(alpha[0-9]*|beta[0-9]*)?\.[A-Z]\w*Client$'
+
+    perfsprint:
+      strconcat: false  # Keep Sprintf when formatting [Google: String concatenation]
+
+    godot:
+      scope: declarations  # Doc comments only; inline comments can be fragments
+
+    depguard:
+      rules:
+        banned:
+          list-mode: lax
+          allow:
+            # No stdlib equivalent for goroutine-leak checks in tests. More specific
+            # than the go.uber.org deny below, so it wins.
+            - go.uber.org/goleak
+          deny:
+            - pkg: go.uber.org
+              desc: "the Uber guide is a style source, not a dependency source; use the stdlib (log/slog over zap, errors.Join over multierr, sync/atomic over atomic, plain constructors over fx/dig)"
+            - pkg: github.com/stretchr/testify
+              desc: "no assertion libraries; use cmp.Diff and t.Errorf [Google: Assertion libraries]"
+            - pkg: github.com/pkg/errors
+              desc: "use the standard errors package and fmt.Errorf with %w"
+            - pkg: math/rand$
+              desc: "use math/rand/v2, or crypto/rand for anything secret [Google: crypto/rand]"
+
+    revive:
+      severity: warning
+      rules:
+        # Setting any rule turns off revive's golint defaults, so the defaults that
+        # matter are listed explicitly below, minus the duplicates listed in the header.
+        # Google: doc comments on exported names; no stutter (chess.ChessBoard)
+        - name: exported
+          arguments:
+            - check-private-receivers
+        # Uber: no unnecessary else after return
+        - name: superfluous-else
+          arguments:
+            - preserveScope
+        # CRC: Indent Error Flow (golint default)
+        - name: indent-error-flow
+          arguments:
+            - preserveScope
+        # Uber: early return, reduce nesting
+        - name: early-return
+          arguments:
+            - preserveScope
+        # Google: MixedCaps, initialisms. Kept beside staticcheck ST1003, which misses plurals (numIds)
+        - name: var-naming
+        # Google: package names say what they provide, no underscores or MixedCaps
+        - name: package-naming
+        # Google: context.Context is the first param
+        - name: context-as-argument
+        # Google: i++ over i += 1
+        - name: increment-decrement
+        # Uber/Google: no dot imports, including in tests, where staticcheck ST1001 allows them
+        - name: dot-imports
+        # Google: blank imports only in main or tests
+        - name: blank-imports
+        # golint default: for range x, not for _ = range x
+        - name: range
+        # golint default: exported func must not return an unexported type
+        - name: unexported-return
+        # Uber: Top-level Variable Declarations (no redundant type or zero value)
+        - name: var-declaration
+        # golint default: `if err := f(); err != nil { return err }; return nil` -> `return f()`
+        - name: if-return
+        # Use time.Time.Equal, not == or !=; staticcheck QF1009 reports only ==
+        - name: time-equal
+        # Code after os.Exit or log.Fatal, which govet unreachable does not report
+        - name: unreachable-code
+        # Field tags beyond json and xml, such as yaml
+        - name: struct-tag
+        # A function that starts itself with go f(), which staticcheck SA5007 does not report
+        - name: unconditional-recursion
+        # Google: switch and break (no trailing break in a case)
+        - name: useless-break
+        # Uber: Exit in Main (no os.Exit / log.Fatal outside main)
+        - name: deep-exit
+        # Uber: Import Aliasing (alias only when needed)
+        - name: redundant-import-alias
+        # Google: don't shadow an imported package name with a variable
+        - name: import-shadowing
+        # Google: no empty blocks; staticcheck SA9003 reports only an empty if or else
+        - name: empty-block
+        # Uber: identical branches
+        - name: identical-branches
+        # Uber: unnecessary statements
+        - name: unnecessary-stmt
+        # Uber: bool literal in expression
+        - name: bool-literal-in-expr
+        # Bug: assignment to a value receiver is lost
+        - name: modifies-value-receiver
+        # Bug: named result captured by a goroutine
+        - name: datarace
+        # Bug: defer misuse (in loops, recover outside defer, deferring a call result)
+        - name: defer
+        # Unused params: rename to _ (complements unparam)
+        - name: unused-parameter
+
+    errorlint:
+      errorf: true
+      errorf-multi: true
+      asserts: true
+      comparison: true
+
+    gocritic:
+      enabled-tags:
+        - diagnostic
+        - performance
+        - style
+      disabled-checks:
+        - hugeParam
+        - rangeValCopy
+        - ifElseChain
+        - whyNoLint
+        - unnamedResult
+        - commentedOutCode
+
+    exhaustive:
+      default-signifies-exhaustive: true
+
+    gosec:
+      excludes:
+        - G104  # Covered by errcheck
+        - G304  # File path from variable, needed for our use case
+
+    misspell:
+      locale: US
+
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
+    sloglint:
+      attr-only: false
+      kv-only: true
+
+  # --- Exclusion rules -----------------------------------------------------
+  exclusions:
+    presets:
+      - std-error-handling
+      - common-false-positives
+    rules:
+      # Test files: relax rules
+      - path: _test\.go
+        linters:
+          - errcheck
+          - gocritic
+          - gosec
+          - unparam
+          - bodyclose
+      # Example/demo code: relax doc and error rules
+      - path: (examples|testdata)/
+        linters:
+          - errcheck
+          - gosec
+          - noctx
+          - revive
+
+# ---------------------------------------------------------------------------
+# Formatters (gofmt/goimports are formatters in v2)
+# ---------------------------------------------------------------------------
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Oyal2/IBGO
+
+# ---------------------------------------------------------------------------
+# Issues
+# ---------------------------------------------------------------------------
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  # The code before this commit was never checked against these rules, because the config file had a
+  # name golangci-lint does not read. Delete this line once that backlog is fixed.
+  new-from-rev: 11f9599b503ca1766a9f47305924df1afe6c5a16
+
+# ---------------------------------------------------------------------------
+# Run
+# ---------------------------------------------------------------------------
+
+run:
+  timeout: 5m
+  modules-download-mode: readonly
+  # Go version is read from go.mod automatically.
