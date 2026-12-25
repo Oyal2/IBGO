@@ -24,11 +24,11 @@ Covered:
 Any new code that writes `nextOrderID` counts too. `setNextOrderID` is also covered by the
 `formal-reconnect` skill, so run both checks after changing it.
 
-Sync commit: `9327af8`. The model was last confirmed to describe the code there. To see what has
+Sync commit: `c6cb1ff`. The model was last confirmed to describe the code there. To see what has
 changed since:
 
 ```bash
-git diff 9327af8 -- client/client.go client/orders.go internal/dispatcher/dispatch.go \
+git diff c6cb1ff -- client/client.go client/orders.go internal/dispatcher/dispatch.go \
   internal/dispatcher/dispatch_proto_session.go
 ```
 
