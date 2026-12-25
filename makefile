@@ -44,7 +44,7 @@ test-cover-html: test-cover ## Open coverage report in browser
 # Code quality
 # ---------------------------------------------------------------------------
 
-GOLANGCI_LINT_VERSION = v2.10.1
+GOLANGCI_LINT_VERSION = v2.16.0
 
 lint: ensure-lint ## Run golangci-lint (Uber + Google Go style guides)
 	golangci-lint run ./...
