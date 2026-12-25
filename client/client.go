@@ -1090,7 +1090,10 @@ func (c *Client) finishReconnect(tp transport.Transporter, attempt int) error {
 		if closeErr := tp.Close(); closeErr != nil {
 			c.logger.Warn("failed to close transport", "error", closeErr)
 		}
-		lim.Close()
+		// The next attempt reuses a limiter supplied through options.
+		if c.opts.rateLimiter == nil {
+			lim.Close()
+		}
 		return fmt.Errorf("wait for ready: %w", readyErr)
 	}
 

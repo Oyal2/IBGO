@@ -419,6 +419,71 @@ func TestConnect_ReleasesLostConnection(t *testing.T) {
 	checkOneConnection(t, before)
 }
 
+// TestReconnect_FailedAttemptKeepsCallerLimiter covers a reconnect that times
+// out waiting for NextValidID. It used to close the caller's rate limiter, which
+// the next attempt and any client sharing the limiter still use.
+func TestReconnect_FailedAttemptKeepsCallerLimiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := make(chan []byte, 1)
+		first <- nextValidIDMsg()
+		third := make(chan []byte, 1)
+		third <- nextValidIDMsg()
+		mt := &scriptedTransport{sessions: []chan []byte{first, nil, third}}
+		c := newScriptedClient(t, mt, true)
+		if err := c.Connect(t.Context()); err != nil {
+			t.Fatalf("Connect() error: %v", err)
+		}
+		defer c.Disconnect()
+
+		close(first)
+		time.Sleep(c.opts.connectTimeout + 2*c.opts.reconnectInitial)
+		synctest.Wait()
+
+		if got := mt.connectCount(); got != 3 {
+			t.Fatalf("connects = %d, want 3", got)
+		}
+		if got := c.State(); got != event.ConnStateReady {
+			t.Errorf("State() = %v, want %v", got, event.ConnStateReady)
+		}
+		if c.opts.rateLimiter.(*noopLimiter).closed.Load() {
+			t.Error("a failed reconnect closed the caller's rate limiter")
+		}
+	})
+}
+
+// TestReconnect_FailedAttemptClosesOwnLimiter is the counterpart: a limiter the
+// client made for the failed attempt has no other owner.
+func TestReconnect_FailedAttemptClosesOwnLimiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := make(chan []byte, 1)
+		first <- nextValidIDMsg()
+		third := make(chan []byte, 1)
+		third <- nextValidIDMsg()
+		mt := &scriptedTransport{sessions: []chan []byte{first, nil, third}}
+		c, err := New(WithTransporter(mt), WithAutoReconnect(true))
+		if err != nil {
+			t.Fatalf("New() error: %v", err)
+		}
+		refill := _connectionLoops[:1]
+		before := countGoroutines(refill)[0]
+		if err := c.Connect(t.Context()); err != nil {
+			t.Fatalf("Connect() error: %v", err)
+		}
+		defer c.Disconnect()
+
+		close(first)
+		time.Sleep(c.opts.connectTimeout + 2*c.opts.reconnectInitial)
+		synctest.Wait()
+
+		if got := mt.connectCount(); got != 3 {
+			t.Fatalf("connects = %d, want 3", got)
+		}
+		if got := countGoroutines(refill)[0] - before; got != 1 {
+			t.Errorf("%d rate limiters running after a failed attempt, want 1", got)
+		}
+	})
+}
+
 // TestReconnect_KeepsCallerSuppliedParts verifies that a transport and a rate
 // limiter passed in as options, which every connection reuses, stay open.
 func TestReconnect_KeepsCallerSuppliedParts(t *testing.T) {
