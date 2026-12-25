@@ -3,6 +3,7 @@ package transport
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -135,6 +136,32 @@ func TestTCP_ConnectAndHandshake(t *testing.T) {
 	}
 	if tp.ConnectionTime() != "20250115 09:30:00 EST" {
 		t.Errorf("connection time = %q, want %q", tp.ConnectionTime(), "20250115 09:30:00 EST")
+	}
+}
+
+// TestTCP_ConnectReportsHandshakeError covers a gateway that hangs up during the
+// handshake. Connect used to report the result of closing its own socket.
+func TestTCP_ConnectReportsHandshakeError(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		// Read everything first, so that closing sends EOF and not a reset.
+		_, _ = io.ReadFull(conn, make([]byte, len("API\x00")))
+		_, _ = readFramed(conn)
+	}()
+
+	tp := NewTCP("127.0.0.1", ln.Addr().(*net.TCPAddr).Port, 1, "", "", testLogger())
+	defer func() { _ = tp.Close() }()
+	if err := tp.Connect(t.Context()); !errors.Is(err, io.EOF) {
+		t.Errorf("Connect() error = %v, want it to wrap io.EOF", err)
 	}
 }
 

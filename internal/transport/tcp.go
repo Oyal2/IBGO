@@ -98,9 +98,8 @@ func (t *TCP) Connect(ctx context.Context) error {
 	// Perform the v100+ handshake.
 	serverVer, connTime, err := performHandshake(ctx, conn, t.clientID, t.connectOptions, t.optionalCapabilities)
 	if err != nil {
-		err = conn.Close()
-		if err != nil {
-			t.logger.Warn("failed to close connection after handshake error", "error", err)
+		if closeErr := conn.Close(); closeErr != nil {
+			t.logger.Warn("failed to close connection after handshake error", "error", closeErr)
 		}
 		return fmt.Errorf("handshake: %w", err)
 	}
