@@ -380,31 +380,43 @@ func TestReconnect_ReleasesOldConnection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New() error: %v", err)
 	}
-	loops := []string{"(*TokenBucketLimiter).refill(", "(*TCP).writeLoop("}
-	before := countGoroutines(loops)
+	before := countGoroutines(_connectionLoops)
 	if err := c.Connect(t.Context()); err != nil {
 		t.Fatalf("Connect() error: %v", err)
 	}
 	defer c.Disconnect()
 
-	const reconnects = 3
-	for range reconnects {
+	for range 3 {
 		gw.drop()
 		waitReady(t, c)
 	}
 
-	// The current connection owns one of each.
-	deadline := time.Now().Add(2 * time.Second)
-	for i, loop := range loops {
-		got := countGoroutines(loops)[i] - before[i]
-		for got != 1 && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
-			got = countGoroutines(loops)[i] - before[i]
-		}
-		if got != 1 {
-			t.Errorf("%d goroutines in %s) after %d reconnects, want 1", got, loop, reconnects)
+	checkOneConnection(t, before)
+}
+
+// TestConnect_ReleasesLostConnection is the same check for a caller that
+// reconnects by calling Connect again.
+func TestConnect_ReleasesLostConnection(t *testing.T) {
+	gw := newTCPGateway(t)
+	c, err := New(WithGateway("127.0.0.1", gw.port))
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+	before := countGoroutines(_connectionLoops)
+	if err := c.Connect(t.Context()); err != nil {
+		t.Fatalf("Connect() error: %v", err)
+	}
+	defer c.Disconnect()
+
+	for range 3 {
+		gw.drop()
+		waitState(t, c, event.ConnStateDisconnected)
+		if err := c.Connect(t.Context()); err != nil {
+			t.Fatalf("Connect() after a loss error: %v", err)
 		}
 	}
+
+	checkOneConnection(t, before)
 }
 
 // TestReconnect_KeepsCallerSuppliedParts verifies that a transport and a rate
@@ -455,6 +467,37 @@ func waitReady(t *testing.T, c *Client) {
 			}
 		case <-timeout:
 			t.Fatalf("no reconnect within 5s: state = %v", c.State())
+		}
+	}
+}
+
+func waitState(t *testing.T, c *Client, want event.ConnState) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for c.State() != want {
+		if time.Now().After(deadline) {
+			t.Fatalf("State() = %v after 5s, want %v", c.State(), want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// _connectionLoops are goroutines that every connection owns one of.
+var _connectionLoops = []string{"(*TokenBucketLimiter).refill(", "(*TCP).writeLoop("}
+
+// checkOneConnection checks that only one connection's goroutines were added
+// since before, allowing stopped ones a moment to exit.
+func checkOneConnection(t *testing.T, before []int) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for i, loop := range _connectionLoops {
+		got := countGoroutines(_connectionLoops)[i] - before[i]
+		for got != 1 && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+			got = countGoroutines(_connectionLoops)[i] - before[i]
+		}
+		if got != 1 {
+			t.Errorf("%d goroutines in %s), want 1", got, loop)
 		}
 	}
 }

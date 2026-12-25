@@ -264,6 +264,9 @@ func (c *Client) Connect(ctx context.Context) error {
 
 	c.setState(event.ConnStateConnecting)
 
+	// After a loss without auto-reconnect, the old connection is still here.
+	c.releaseConnection()
+
 	c.logger.Info("connecting",
 		"host", c.opts.host,
 		"port", c.opts.port,
